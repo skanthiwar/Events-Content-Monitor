@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Event Audit Tool
 
 A standalone Node.js + Playwright application for scanning event cards on a public webpage.
@@ -63,3 +64,7 @@ event-audit-tool/
   server.js
   README.md
 ```
+=======
+# Events-Content-Monitor
+Web application for auditing event listings on target Events pages, tracking upcoming vs. expired events, filtering and inspecting audit findings, exporting Excel/CSV reports, and running scheduled scans with email delivery.
+>>>>>>> 1aa21a122c87b82f8327bc9e5ac18524cdabe488
