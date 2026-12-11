@@ -1,0 +1,3281 @@
+const pageUrlInput = document.getElementById("pageUrl");
+const scanButton = document.getElementById("scanButton");
+const scanMessage = document.getElementById("scanMessage");
+const resultsSection = document.getElementById("resultsSection");
+const eventList = document.getElementById("eventList");
+const statusFilter = document.getElementById("statusFilter");
+const exportButton = document.getElementById("exportButton");
+const exportFormat = document.getElementById("exportFormat");
+
+const scheduleEmail = document.getElementById("scheduleEmail");
+const emailChipBox = document.getElementById("emailChipBox");
+const emailChipsContainer = document.getElementById("emailChips");
+const scheduleFrequency = document.getElementById("scheduleFrequency");
+const scheduleDayOfWeek = document.getElementById("scheduleDayOfWeek");
+const scheduleDayOfMonth = document.getElementById("scheduleDayOfMonth");
+const scheduleDayOfWeekField = document.getElementById("scheduleDayOfWeekField");
+const scheduleDayOfMonthField = document.getElementById("scheduleDayOfMonthField");
+const scheduleTime = document.getElementById("scheduleTime");
+const scheduleTimezone = document.getElementById("scheduleTimezone");
+const scheduleFormat = document.getElementById("scheduleFormat");
+const saveScheduleButton = document.getElementById("saveScheduleButton");
+const disableScheduleButton = document.getElementById("disableScheduleButton");
+const scheduleMessage = document.getElementById("scheduleMessage");
+const scheduleStatus = document.getElementById("scheduleStatus");
+
+const INITIAL_SCAN_BUTTON_HTML = scanButton ? scanButton.innerHTML : "Run Event Audit";
+const EMAIL_SYNTAX_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const WEEKDAY_NAMES = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday"
+];
+
+let latestResults = [];
+let recipientChips = [];
+let scheduleIsActive = false;
+let scheduledScanRunning = false;
+let lastRenderedRunKey = "";
+let scanStageTimer = null;
+let resultsSearchQuery = "";
+
+/* General helpers */
+
+function cleanDisplay(value) {
+  return String(value ?? "").replace(/\s+/g, " ").trim();
+}
+
+function escapeHtml(value = "") {
+  return String(value).replace(/[&<>"']/g, char => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#039;"
+  }[char]));
+}
+
+function normalizeReportFormatValue(rawFormat, fallback = "xlsx-tabs") {
+  const value = String(rawFormat || "").trim().toLowerCase();
+  if (value === "xlsx-tabs" || value === "xlsx-single" || value === "csv") {
+    return value;
+  }
+  if (value === "xlsx") {
+    return "xlsx-tabs";
+  }
+  return fallback;
+}
+
+function shorten(value, max = 165) {
+  const text = cleanDisplay(value) || "No description available";
+
+  return text.length > max
+    ? `${text.slice(0, max).trim()}…`
+    : text;
+}
+
+function formatDate(value) {
+  if (!value) return "Not available";
+
+  const date = new Date(value);
+
+  return Number.isNaN(date.getTime())
+    ? String(value)
+    : date.toLocaleString();
+}
+
+function formatTime12Hour(time24) {
+  const match = String(time24 || "").match(/^([01]\d|2[0-3]):([0-5]\d)$/);
+  if (!match) return time24 || "";
+
+  let hour = Number(match[1]);
+  const minute = match[2];
+  const period = hour >= 12 ? "PM" : "AM";
+  hour = hour % 12 || 12;
+
+  return `${hour}:${minute} ${period}`;
+}
+
+function getOrdinalSuffix(day) {
+  const num = Number(day);
+  if (num >= 11 && num <= 13) return "th";
+  switch (num % 10) {
+    case 1: return "st";
+    case 2: return "nd";
+    case 3: return "rd";
+    default: return "th";
+  }
+}
+
+function formatScheduleSummary(schedule) {
+  if (!schedule) return "";
+
+  const timeFormatted = formatTime12Hour(schedule.time);
+  const tz = schedule.timezone || "Asia/Kolkata";
+  const freq = schedule.frequency || "daily";
+
+  if (freq === "weekly") {
+    const dayName = WEEKDAY_NAMES[Number(schedule.dayOfWeek)] || "Monday";
+    return `Audit is scheduled every ${dayName} at ${timeFormatted} (${tz}).`;
+  }
+
+  if (freq === "monthly") {
+    const dayNum = Math.min(28, Math.max(1, Number(schedule.dayOfMonth || 1)));
+    return `Audit is scheduled on the ${dayNum}${getOrdinalSuffix(dayNum)} of every month at ${timeFormatted} (${tz}).`;
+  }
+
+  return `Audit is scheduled daily at ${timeFormatted} (${tz}).`;
+}
+
+function getActualPageLocation(event) {
+  const explicit = cleanDisplay(event.pageLocation || event.location);
+  if (explicit) return explicit;
+
+  const parts = [
+    cleanDisplay(event.tab),
+    cleanDisplay(event.accordion)
+  ].filter(Boolean);
+
+  return [...new Set(parts)].join(" / ");
+}
+
+function getStatusLabel(status) {
+  return status === "expired" ? "Expired" : "Upcoming";
+}
+
+function getSafeUrl(value) {
+  if (!value) return "";
+
+  try {
+    const url = new URL(String(value).trim(), window.location.origin);
+
+    if (!["http:", "https:"].includes(url.protocol)) {
+      return "";
+    }
+
+    return url.href;
+  } catch {
+    return "";
+  }
+}
+
+function getEventScreenshotUrl(event) {
+  if (!event || event.screenshotAvailable === false) {
+    return "";
+  }
+
+  return getSafeUrl(event.screenshotUrl);
+}
+
+function getAuditFindings(event) {
+  const findings = [];
+
+  if (Array.isArray(event.findings)) {
+    event.findings.forEach(item => {
+      if (typeof item === "string" && item.trim()) {
+        findings.push(item.trim());
+      } else if (item && typeof item === "object") {
+        const message = item.message || item.description || item.reason;
+        if (message) findings.push(String(message));
+      }
+    });
+  }
+
+  if (event.statusReason && !findings.includes(event.statusReason)) {
+    findings.push(event.statusReason);
+  }
+
+  if (event.screenshotError) {
+    findings.push(`Screenshot capture issue: ${event.screenshotError}`);
+  }
+
+  return [...new Set(findings)];
+}
+
+function parseRecipientEmails(rawValue) {
+  const sourceText = Array.isArray(rawValue) ? rawValue.join(",") : String(rawValue || "");
+  const tokens = sourceText
+    .split(/[\s,;]+/)
+    .map(token => token.trim())
+    .filter(Boolean);
+
+  const valid = [];
+  const invalid = [];
+  const seen = new Set();
+
+  for (const token of tokens) {
+    const normalized = token.toLowerCase();
+    if (!EMAIL_SYNTAX_REGEX.test(normalized)) {
+      invalid.push(token);
+      continue;
+    }
+
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      valid.push(normalized);
+    }
+  }
+
+  return { valid, invalid };
+}
+
+function syncManualScanLock() {
+  const locked = Boolean(scheduledScanRunning);
+
+  if (scanButton) {
+    scanButton.disabled = locked;
+    scanButton.setAttribute("aria-disabled", String(locked));
+  }
+
+  if (pageUrlInput) {
+    pageUrlInput.disabled = locked;
+  }
+
+  if (scanMessage) {
+    if (locked) {
+      scanMessage.className = "scan-message";
+      scanMessage.textContent = "Scheduled audit is running. Manual scanning is temporarily locked until it finishes.";
+    } else if (
+      scanMessage.textContent ===
+      "Scheduled audit is running. Manual scanning is temporarily locked until it finishes."
+    ) {
+      scanMessage.textContent = "";
+      scanMessage.className = "scan-message";
+    }
+  }
+}
+
+/* Active scanning UI & counter animation helpers */
+
+function setScanningUiState(isScanning) {
+  const scanPanel = document.querySelector(".scan-panel");
+  if (!scanPanel) return;
+
+  scanPanel.classList.toggle("is-scanning", Boolean(isScanning));
+  scanPanel.querySelectorAll(".scan-live-status").forEach(el => el.remove());
+
+  if (scanStageTimer) {
+    clearTimeout(scanStageTimer);
+    scanStageTimer = null;
+  }
+
+  if (!isScanning) return;
+
+  const statusBox = document.createElement("div");
+  statusBox.className = "scan-live-status";
+  statusBox.setAttribute("role", "status");
+  statusBox.setAttribute("aria-live", "polite");
+  statusBox.innerHTML = `
+    <span class="scan-live-spinner" aria-hidden="true"></span>
+    <div class="scan-live-text">
+      <span class="scan-live-title">Auditing Events Page…</span>
+      <span class="scan-live-sub">Expanding tabs and accordions to collect all event cards.</span>
+    </div>
+  `;
+
+  if (scanMessage) {
+    scanMessage.before(statusBox);
+  } else {
+    scanPanel.appendChild(statusBox);
+  }
+
+  scanStageTimer = setTimeout(() => {
+    const subEl = statusBox.querySelector(".scan-live-sub");
+    if (subEl) {
+      subEl.textContent = "Checking dates, validating registration links, and capturing expired card screenshots.";
+    }
+  }, 4500);
+}
+
+function animateCounterValue(el, targetValue, duration = 550) {
+  if (!el) return;
+  const target = Number(targetValue) || 0;
+
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    el.textContent = String(target);
+    return;
+  }
+
+  const start = performance.now();
+
+  function tick(now) {
+    const progress = Math.min((now - start) / duration, 1);
+    const eased = 1 - Math.pow(1 - progress, 3);
+    el.textContent = String(Math.round(eased * target));
+    if (progress < 1) {
+      requestAnimationFrame(tick);
+    }
+  }
+
+  requestAnimationFrame(tick);
+}
+
+/* Signature Creative Tool & Results Design System */
+
+function ensureResultsToolbarExtras() {
+  const filterRow = document.querySelector(".filter-row");
+  if (!filterRow || !statusFilter) return;
+
+  if (document.getElementById("resultsToolbarControls")) {
+    return;
+  }
+
+  const controlsWrap = document.createElement("div");
+  controlsWrap.id = "resultsToolbarControls";
+  controlsWrap.className = "results-toolbar-controls";
+
+  const pillsWrap = document.createElement("div");
+  pillsWrap.id = "resultsFilterPills";
+  pillsWrap.className = "results-filter-pills";
+  pillsWrap.setAttribute("role", "group");
+  pillsWrap.setAttribute("aria-label", "Quick status filter");
+  pillsWrap.innerHTML = `
+    <button type="button" class="results-filter-pill" data-filter-value="all">
+      All <span class="pill-count" data-pill-count="all">0</span>
+    </button>
+    <button type="button" class="results-filter-pill is-expired-pill" data-filter-value="expired">
+      Expired <span class="pill-count" data-pill-count="expired">0</span>
+    </button>
+    <button type="button" class="results-filter-pill is-upcoming-pill" data-filter-value="upcoming">
+      Upcoming <span class="pill-count" data-pill-count="upcoming">0</span>
+    </button>
+  `;
+
+  const searchInput = document.createElement("input");
+  searchInput.id = "resultsSearchInput";
+  searchInput.type = "search";
+  searchInput.className = "results-search-input";
+  searchInput.placeholder = "Search title, date, venue, or location…";
+  searchInput.setAttribute("aria-label", "Search audited events");
+
+  const parent = statusFilter.parentElement;
+  if (parent) {
+    controlsWrap.appendChild(pillsWrap);
+    controlsWrap.appendChild(searchInput);
+    parent.replaceChild(controlsWrap, statusFilter);
+    controlsWrap.appendChild(statusFilter);
+  }
+
+  pillsWrap.addEventListener("click", event => {
+    const pill = event.target.closest("[data-filter-value]");
+    if (!pill || !statusFilter) return;
+    statusFilter.value = pill.dataset.filterValue;
+    renderEvents(false);
+  });
+
+  searchInput.addEventListener("input", () => {
+    resultsSearchQuery = searchInput.value.trim().toLowerCase();
+    renderEvents(false);
+  });
+}
+
+function syncResultsFilterUi() {
+  const pillsWrap = document.getElementById("resultsFilterPills");
+  if (!pillsWrap) return;
+
+  const activeFilter = statusFilter ? statusFilter.value : "all";
+  const allCount = latestResults.length;
+  const expiredCount = latestResults.filter(ev => ev.status === "expired").length;
+  const upcomingCount = allCount - expiredCount;
+
+  const counts = {
+    all: allCount,
+    expired: expiredCount,
+    upcoming: upcomingCount
+  };
+
+  pillsWrap.querySelectorAll("[data-pill-count]").forEach(el => {
+    const key = el.getAttribute("data-pill-count");
+    el.textContent = String(counts[key] ?? 0);
+  });
+
+  pillsWrap.querySelectorAll("[data-filter-value]").forEach(btn => {
+    const isActive = btn.getAttribute("data-filter-value") === activeFilter;
+    btn.classList.toggle("is-active", isActive);
+    btn.setAttribute("aria-pressed", String(isActive));
+  });
+}
+
+function addResultsUiStyles() {
+  if (document.getElementById("results-modern-ui-styles")) return;
+
+  const style = document.createElement("style");
+  style.id = "results-modern-ui-styles";
+  style.textContent = `
+    body {
+      background:
+        radial-gradient(circle at 12% 0%, rgba(163, 230, 107, 0.24), transparent 34%),
+        radial-gradient(circle at 90% 8%, rgba(0, 87, 61, 0.14), transparent 36%),
+        radial-gradient(circle at 50% 100%, rgba(217, 152, 40, 0.08), transparent 42%),
+        linear-gradient(180deg, #EBF5EE 0%, #F4F9F5 48%, #EAF3EC 100%) !important;
+      color: #16261D !important;
+      font-family: inherit;
+    }
+
+    .topbar {
+      background: linear-gradient(135deg, #032D1F 0%, #064E37 58%, #106A49 100%) !important;
+      border-bottom: 1px solid rgba(163, 230, 107, 0.28) !important;
+      box-shadow: 0 12px 32px rgba(3, 45, 31, 0.22) !important;
+    }
+
+    .brand-mark {
+      width: auto !important;
+      max-width: 170px !important;
+      height: 48px !important;
+      flex: 0 0 auto !important;
+      padding: 6px 10px !important;
+      background: #FFFFFF !important;
+      border: 1px solid #D9E2DB !important;
+      box-shadow: 0 5px 14px rgba(20, 50, 35, 0.08) !important;
+    }
+
+    .brand-mark img {
+      width: auto !important;
+      max-width: 100% !important;
+      height: 100% !important;
+      object-fit: contain !important;
+      display: block !important;
+    }
+
+    .brand-sub {
+      color: rgba(235, 249, 239, 0.88) !important;
+      letter-spacing: 0.01em;
+    }
+
+    .scan-panel,
+    .schedule-panel {
+      position: relative;
+      overflow: hidden;
+      min-width: 0;
+      background: linear-gradient(180deg, #FFFFFF 0%, #F8FCF9 100%) !important;
+      border: 1px solid #BCD4C4 !important;
+      box-shadow:
+        0 14px 34px rgba(4, 49, 34, 0.08),
+        inset 0 1px 0 #FFFFFF !important;
+    }
+
+    .scan-panel::before,
+    .schedule-panel::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 4px;
+      background: linear-gradient(90deg, #00573D 0%, #53B85B 55%, #D99626 100%);
+    }
+
+    .schedule-panel {
+      background:
+        radial-gradient(circle at 100% 0%, rgba(217, 150, 38, 0.10), transparent 36%),
+        linear-gradient(180deg, #FFFFFF 0%, #F7FBF8 100%) !important;
+    }
+
+    .scan-panel h2,
+    .schedule-panel h2 {
+      color: #043625 !important;
+      font-weight: 600 !important;
+      letter-spacing: -0.015em;
+    }
+
+    .scan-panel .scan-sub,
+    .schedule-panel .schedule-sub {
+      color: #3D5045 !important;
+      line-height: 1.5;
+    }
+
+    .scan-panel input,
+    .schedule-panel input,
+    .schedule-panel select,
+    .results-section select {
+      min-width: 0;
+      background: #FFFFFF !important;
+      border: 1.5px solid #B5CEBE !important;
+      color: #16261D !important;
+      border-radius: 10px !important;
+      transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease !important;
+    }
+
+    .scan-panel input:focus,
+    .schedule-panel input:focus,
+    .schedule-panel select:focus,
+    .results-section select:focus {
+      border-color: #00573D !important;
+      box-shadow: 0 0 0 3px rgba(0, 87, 61, 0.14) !important;
+    }
+
+    .email-chip-box,
+    .gmail-email-box {
+      min-width: 0;
+      background: #FFFFFF !important;
+      border: 1.5px solid #B5CEBE !important;
+      border-radius: 10px !important;
+    }
+
+    .email-chip-box.is-focused,
+    .gmail-email-box.is-focused {
+      border-color: #00573D !important;
+      box-shadow: 0 0 0 3px rgba(0, 87, 61, 0.14) !important;
+    }
+
+    .email-chip {
+      background: linear-gradient(135deg, #E2F5E9 0%, #D1EFE0 100%) !important;
+      border-color: #7CC29B !important;
+      color: #053A27 !important;
+    }
+
+    .email-chip.is-invalid {
+      background: linear-gradient(135deg, #FFE4E0 0%, #FFD0C9 100%) !important;
+      border-color: #E2857A !important;
+      color: #9E1B14 !important;
+    }
+
+    .scan-panel button.primary-btn,
+    #saveScheduleButton {
+      background: linear-gradient(135deg, #006647 0%, #004E36 100%) !important;
+      border: 1px solid #00422D !important;
+      color: #FFFFFF !important;
+      box-shadow: 0 8px 18px rgba(0, 87, 61, 0.24) !important;
+    }
+
+    .scan-panel button.primary-btn:hover,
+    #saveScheduleButton:hover {
+      background: linear-gradient(135deg, #0A7D58 0%, #005B3F 100%) !important;
+      box-shadow: 0 12px 24px rgba(0, 87, 61, 0.30) !important;
+    }
+
+    #exportButton {
+      background: linear-gradient(135deg, #106C49 0%, #084D34 100%) !important;
+      border: 1px solid #063E2A !important;
+      color: #FFFFFF !important;
+      box-shadow: 0 6px 14px rgba(8, 77, 52, 0.22) !important;
+    }
+
+    #exportButton:hover {
+      background: linear-gradient(135deg, #168258 0%, #0A5E40 100%) !important;
+    }
+
+    #disableScheduleButton {
+      background: #FFF6F5 !important;
+      border: 1.5px solid #E2A29A !important;
+      color: #A81E17 !important;
+    }
+
+    #disableScheduleButton:hover {
+      background: #FFE5E2 !important;
+      border-color: #C95B4F !important;
+    }
+
+    .schedule-status {
+      background: #EFF5F1 !important;
+      border-color: #C2D7C9 !important;
+      color: #364B3F !important;
+    }
+
+    .schedule-status.active {
+      background: linear-gradient(135deg, #DCF5E7 0%, #C4ECD6 100%) !important;
+      border-color: #68BC8F !important;
+      color: #065736 !important;
+      box-shadow: 0 4px 12px rgba(10, 115, 72, 0.14);
+    }
+
+    .results-section {
+      position: static !important;
+      height: auto !important;
+      min-height: 0 !important;
+      min-width: 0;
+      max-width: 100%;
+      overflow: visible !important;
+      padding: 20px 22px 24px !important;
+      background:
+        radial-gradient(circle at 94% 0%, rgba(163, 230, 107, 0.22), transparent 36%),
+        radial-gradient(circle at 4% 10%, rgba(0, 87, 61, 0.08), transparent 34%),
+        linear-gradient(180deg, #F3FAF5 0%, #FFFFFF 16%, #FAFDFB 100%) !important;
+      border-color: #B4CEBE !important;
+      box-shadow:
+        0 14px 32px rgba(4, 49, 34, 0.08),
+        inset 0 1px 0 #FFFFFF !important;
+      box-sizing: border-box;
+    }
+
+    .results-heading {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px 14px;
+      margin-bottom: 14px !important;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .results-heading > div {
+      min-width: 0;
+      flex: 1 1 220px;
+    }
+
+    .results-heading .export-controls {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      flex: 0 1 auto;
+      min-width: 0;
+    }
+
+    .results-heading .export-controls select#exportFormat,
+    .results-heading .export-controls #exportButton {
+      height: 40px;
+      min-height: 40px;
+      margin: 0 !important;
+      vertical-align: middle;
+      box-sizing: border-box;
+    }
+
+    .results-heading h2 {
+      margin: 0 !important;
+      color: #043625 !important;
+      font-weight: 600 !important;
+      font-size: clamp(20px, 2.2vw, 24px);
+      line-height: 1.25;
+      letter-spacing: -0.015em;
+    }
+
+    .results-heading .muted {
+      margin: 0 !important;
+      color: #394C41 !important;
+      font-weight: 500;
+      font-size: 13px;
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+    }
+
+    .audit-complete-banner-left {
+      display: flex;
+      align-items: center;
+      gap: 13px;
+      flex: 1 1 220px;
+      min-width: 0;
+    }
+
+    .stats-grid,
+    .results-stats {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 16px !important;
+    }
+
+    .results-section .stat-card {
+      position: static !important;
+      height: auto !important;
+      min-height: 0 !important;
+      padding: 13px 15px !important;
+      border-radius: 12px !important;
+      min-width: 0;
+      background: linear-gradient(180deg, #FFFFFF 0%, #F5FAF7 100%) !important;
+      border: 1px solid #BED4C6 !important;
+      box-shadow: 0 4px 12px rgba(4, 49, 34, 0.05) !important;
+      box-sizing: border-box;
+    }
+
+    .results-section .stat-card > span {
+      display: block;
+      margin-bottom: 4px;
+      color: #2E4237 !important;
+      font-size: 11.5px !important;
+      font-weight: 700 !important;
+      letter-spacing: 0.025em;
+      text-transform: uppercase;
+    }
+
+    .results-section .stat-card strong {
+      display: block;
+      color: #043625 !important;
+      font-size: clamp(20px, 2.4vw, 26px) !important;
+      line-height: 1.15 !important;
+      font-weight: 700 !important;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .results-section .stat-card.expired-stat {
+      background: linear-gradient(155deg, #FFF6F5 0%, #FFE6E2 100%) !important;
+      border-color: #E5A198 !important;
+    }
+
+    .results-section .stat-card.expired-stat strong {
+      color: #B01F18 !important;
+    }
+
+    .results-section .stat-card.upcoming-stat {
+      background: linear-gradient(155deg, #F2FCF6 0%, #DEF4E8 100%) !important;
+      border-color: #93CBAE !important;
+    }
+
+    .results-section .stat-card.upcoming-stat strong {
+      color: #07663F !important;
+    }
+
+    .results-section .filter-row {
+      position: static !important;
+      top: auto !important;
+      z-index: auto !important;
+      height: auto !important;
+      min-height: 0 !important;
+      max-height: none !important;
+      margin: 0 0 16px !important;
+      padding: 12px 14px !important;
+      border-radius: 12px !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: space-between !important;
+      flex-wrap: wrap !important;
+      gap: 10px 14px !important;
+      min-width: 0;
+      max-width: 100%;
+      background: #F4F9F5 !important;
+      border: 1px solid #C2D7C9 !important;
+      box-shadow: none !important;
+      box-sizing: border-box;
+    }
+
+    .filter-row > div {
+      min-width: 0;
+      flex: 1 1 180px;
+    }
+
+    .results-section .filter-row h3 {
+      margin: 0 !important;
+      color: #043625 !important;
+      font-size: 15px !important;
+      font-weight: 600 !important;
+      line-height: 1.3 !important;
+      letter-spacing: -0.01em;
+    }
+
+    .results-section .filter-row .muted {
+      margin: 2px 0 0 !important;
+      color: #3C4F44 !important;
+      font-size: 12px !important;
+      line-height: 1.35 !important;
+    }
+
+    .results-toolbar-controls {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 8px;
+      min-width: 0;
+      max-width: 100%;
+      flex: 1 1 320px;
+    }
+
+    .results-filter-pills {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px;
+      max-width: 100%;
+      padding: 3px;
+      border: 1px solid #B8CFC0;
+      border-radius: 10px;
+      background: #EBF4EE;
+    }
+
+    .results-filter-pill {
+      min-height: 32px;
+      padding: 5px 10px;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      background: transparent;
+      color: #1F3227;
+      font-size: 12px;
+      font-weight: 700;
+      line-height: 1.2;
+      box-shadow: none;
+      gap: 5px;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .results-filter-pill:hover {
+      background: #FFFFFF;
+      border-color: #B4CCB9;
+      color: #043625;
+    }
+
+    .results-filter-pill.is-active {
+      background: linear-gradient(135deg, #006647 0%, #004A33 100%);
+      border-color: #004A33;
+      color: #FFFFFF;
+    }
+
+    .results-filter-pill.is-expired-pill.is-active {
+      background: linear-gradient(135deg, #C82E26 0%, #9E1E17 100%);
+      border-color: #9E1E17;
+      color: #FFFFFF;
+    }
+
+    .results-filter-pill.is-upcoming-pill.is-active {
+      background: linear-gradient(135deg, #0D7E50 0%, #075B38 100%);
+      border-color: #075B38;
+      color: #FFFFFF;
+    }
+
+    .results-filter-pill .pill-count {
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(4, 54, 37, 0.12);
+      color: inherit;
+      font-size: 10.5px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .results-filter-pill.is-active .pill-count {
+      background: rgba(255, 255, 255, 0.25);
+      color: #FFFFFF;
+    }
+
+    input.results-search-input {
+      width: auto;
+      flex: 1 1 180px;
+      min-width: 150px;
+      max-width: 260px;
+      height: 38px;
+      min-height: 38px;
+      padding: 6px 12px;
+      border: 1.5px solid #B3CCB9;
+      border-radius: 9px;
+      background: #FFFFFF;
+      color: #16261D;
+      font-size: 13px;
+      font-weight: 500;
+      box-sizing: border-box;
+    }
+
+    input.results-search-input:focus {
+      border-color: #00573D;
+      box-shadow: 0 0 0 3px rgba(0, 87, 61, 0.14);
+      outline: none;
+    }
+
+    .results-section select#statusFilter {
+      height: 38px;
+      min-height: 38px;
+      padding: 6px 10px;
+      font-size: 13px;
+      box-sizing: border-box;
+    }
+
+    .results-section .event-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      align-items: stretch;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .results-section .event-list > .empty-state {
+      grid-column: 1 / -1;
+      padding: 24px 16px;
+      text-align: center;
+      border: 1px dashed #B5CEBE;
+      border-radius: 12px;
+      background: #F7FBF8;
+      color: #3D5045;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    .results-section .event-card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      height: auto !important;
+      min-height: 0 !important;
+      margin: 0 !important;
+      padding: 16px 18px !important;
+      min-width: 0;
+      max-width: 100%;
+      background: #FFFFFF !important;
+      border: 1px solid #C2D7C9 !important;
+      border-radius: 14px !important;
+      box-shadow: 0 4px 14px rgba(4, 49, 34, 0.05) !important;
+      box-sizing: border-box;
+    }
+
+    .results-section .event-card.expired {
+      border-left: 4px solid #C82E26 !important;
+      background: linear-gradient(180deg, #FFFFFF 0%, #FFF8F7 100%) !important;
+    }
+
+    .results-section .event-card.upcoming {
+      border-left: 4px solid #0D7E50 !important;
+      background: linear-gradient(180deg, #FFFFFF 0%, #F7FCF9 100%) !important;
+    }
+
+    .results-section .event-card:hover {
+      border-color: #84AC92 !important;
+      box-shadow: 0 10px 24px rgba(4, 49, 34, 0.10) !important;
+    }
+
+    .results-section .card-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 8px;
+      min-width: 0;
+    }
+
+    .card-top > div {
+      min-width: 0;
+      flex: 1 1 160px;
+    }
+
+    .results-section .event-card h4,
+    .results-section .event-card h3 {
+      margin: 0 !important;
+      color: #043625 !important;
+      font-size: 16px !important;
+      line-height: 1.35 !important;
+      font-weight: 600 !important;
+      letter-spacing: -0.01em;
+      overflow-wrap: anywhere;
+    }
+
+    .results-section .event-card .event-description,
+    .results-section .event-card .event-summary {
+      margin: 0 0 12px !important;
+      color: #233329 !important;
+      font-size: 13.5px !important;
+      line-height: 1.52 !important;
+      font-weight: 400;
+      overflow-wrap: anywhere;
+    }
+
+    .results-section .event-card .event-details {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 8px;
+      margin-bottom: 12px;
+      min-width: 0;
+    }
+
+    .results-section .event-card .event-details .detail {
+      min-width: 0;
+      max-width: 100%;
+      padding: 7px 10px;
+      border-radius: 8px;
+      background: #EEF5F0;
+      border: 1px solid #D5E4DA;
+      color: #1A2B21 !important;
+      font-size: 12.5px;
+      line-height: 1.38;
+      font-weight: 500;
+      overflow-wrap: anywhere;
+    }
+
+    .results-section .event-card .event-details .detail b {
+      display: block;
+      margin-bottom: 2px;
+      color: #05422C !important;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+    }
+
+    .event-card-badges {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 6px;
+      max-width: 100%;
+      min-width: 0;
+      flex: 0 1 auto;
+    }
+
+    .event-finding-tag {
+      display: inline-flex;
+      align-items: center;
+      max-width: 100%;
+      padding: 4px 8px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, #FFF3CE 0%, #FFE49E 100%);
+      border: 1px solid #E0AE38;
+      color: #854B00;
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 1.25;
+      white-space: nowrap;
+    }
+
+    .results-section .status {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      line-height: 1.25;
+      white-space: nowrap;
+    }
+
+    .results-section .status.expired {
+      background: linear-gradient(135deg, #FFE6E2 0%, #FFD2CB 100%) !important;
+      border: 1px solid #E28F84 !important;
+      color: #A81E17 !important;
+    }
+
+    .results-section .status.upcoming {
+      background: linear-gradient(135deg, #E0F7EA 0%, #C5EED8 100%) !important;
+      border: 1px solid #7CC29B !important;
+      color: #07663F !important;
+    }
+
+    .results-section .event-card-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      margin-top: auto !important;
+      padding-top: 11px !important;
+      min-width: 0;
+      border-top: 1px solid #DAE6DD !important;
+    }
+
+    .results-section .event-card-location {
+      flex: 1 1 160px;
+      min-width: 0;
+      max-width: 100%;
+      color: #32453A !important;
+      font-size: 12px;
+      line-height: 1.4;
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+
+    .modern-email-toast,
+    .scan-live-status,
+    .audit-complete-banner {
+      max-width: 100%;
+      min-width: 0;
+    }
+
+    @media (max-width: 960px) {
+      .results-section .event-list {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    @media (max-width: 900px) {
+      .results-section {
+        padding: 16px 16px 20px !important;
+      }
+
+      .audit-complete-banner-left {
+        flex: 1 1 160px;
+        gap: 11px;
+      }
+
+      .results-heading > div {
+        flex: 1 1 160px;
+      }
+
+      .filter-row > div {
+        flex: 1 1 120px;
+      }
+
+      .card-top > div {
+        flex: 1 1 120px;
+      }
+
+      .results-section .event-card-location {
+        flex: 1 1 110px;
+      }
+
+      .results-toolbar-controls {
+        flex: 1 1 100%;
+        justify-content: flex-start;
+      }
+
+      input.results-search-input {
+        flex: 1 1 200px;
+        max-width: none;
+      }
+
+      .event-modal-actions {
+        max-width: 320px;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .results-section {
+        padding: 14px 12px 18px !important;
+      }
+
+      .audit-complete-banner-left {
+        flex: 1 1 110px;
+        gap: 10px;
+      }
+
+      .results-heading > div {
+        flex: 1 1 110px;
+      }
+
+      .results-heading .export-controls {
+        flex: 1 1 100%;
+        width: 100%;
+        align-items: stretch;
+      }
+
+      .results-heading .export-controls select#exportFormat {
+        flex: 1 1 40px;
+        min-width: 0;
+      }
+
+      .results-heading .export-controls #exportButton {
+        flex: 0 0 auto;
+        white-space: nowrap;
+      }
+
+      .results-heading h2 {
+        font-size: 19px;
+      }
+
+      .stats-grid,
+      .results-stats {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+      }
+
+      .results-section .stat-card {
+        padding: 10px !important;
+      }
+
+      .results-section .stat-card > span {
+        font-size: 10.5px !important;
+      }
+
+      .results-section .stat-card strong {
+        font-size: 18px !important;
+      }
+
+      .results-section .filter-row {
+        position: sticky !important;
+        top: 8px !important;
+        z-index: 25 !important;
+        padding: 10px 12px !important;
+        gap: 8px;
+        background: rgba(244, 249, 245, 0.96) !important;
+        backdrop-filter: blur(8px);
+        border-color: #AECAB8 !important;
+        box-shadow: 0 8px 20px rgba(4, 49, 34, 0.12) !important;
+      }
+
+      .filter-row > div {
+        flex: 1 1 70px;
+      }
+
+      .results-section .filter-row h3 {
+        font-size: 14px !important;
+      }
+
+      .results-section .filter-row .muted {
+        font-size: 11.5px !important;
+      }
+
+      .results-toolbar-controls {
+        width: 100%;
+        flex: 1 1 100%;
+        justify-content: flex-start;
+        gap: 8px;
+      }
+
+      .results-filter-pills {
+        width: 100%;
+        justify-content: space-between;
+      }
+
+      .results-filter-pill {
+        flex: 1 1 auto;
+        justify-content: center;
+        min-height: 34px;
+        padding: 5px 8px;
+        font-size: 12px;
+      }
+
+      input.results-search-input,
+      .results-section select#statusFilter {
+        flex: 1 1 100%;
+        width: 100%;
+        max-width: none;
+        min-width: 0;
+        height: 38px;
+        min-height: 38px;
+      }
+
+      .results-section .card-top {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 6px;
+      }
+
+      .card-top > div {
+        flex: 1 1 40px;
+      }
+
+      .results-section .event-card h4,
+      .results-section .event-card h3 {
+        font-size: 15px !important;
+      }
+
+      .results-section .event-card .event-description,
+      .results-section .event-card .event-summary {
+        font-size: 13px !important;
+      }
+
+      .event-card-badges {
+        justify-content: flex-start;
+      }
+
+      .results-section .event-card .event-details {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 6px;
+      }
+
+      .results-section .event-card-location {
+        flex: 1 1 10px;
+        font-size: 11.5px;
+      }
+
+      .event-modal-actions {
+        max-width: 220px;
+      }
+
+      .modern-email-toast,
+      .scan-live-status,
+      .audit-complete-banner {
+        flex-direction: column;
+        align-items: flex-start;
+        padding: 12px 14px;
+        border-radius: 12px;
+      }
+    }
+
+    @media (max-width: 375px) {
+      .results-section {
+        padding: 12px 10px 16px !important;
+      }
+
+      .audit-complete-banner-left {
+        display: flex;
+        align-items: center;
+        gap: 13px;
+        flex: 1 1 80px;
+        min-width: 0;
+      }
+
+      .results-heading > div {
+        min-width: 0;
+        flex: 1 1 0px;
+      }
+
+      .results-heading .export-controls select#exportFormat,
+      .results-heading .export-controls #exportButton {
+        flex: 1 1 100%;
+        
+      }
+
+      .results-heading h2 {
+        font-size: 18px;
+      }
+
+      .stats-grid,
+      .results-stats {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 8px;
+      }
+
+      .results-section .filter-row {
+        position: sticky !important;
+        top: 6px !important;
+        z-index: 25 !important;
+        padding: 9px 10px !important;
+      }
+
+      .filter-row > div {
+        min-width: 0;
+        flex: 1 1 40px;
+      }
+
+      .results-filter-pill {
+        padding: 5px 7px;
+        font-size: 11px;
+        gap: 4px;
+      }
+
+      .results-filter-pill .pill-count {
+        padding: 1px 5px;
+        font-size: 10px;
+      }
+
+      .card-top > div {
+        min-width: 0;
+        flex: 1 1 40px;
+      }
+
+      .event-finding-tag {
+        font-size: 10.5px;
+        padding: 3px 7px;
+      }
+
+      .results-section .event-card {
+        padding: 13px 14px !important;
+      }
+
+      .results-section .event-card-location {
+        flex: 1 1 10px;
+        min-width: 0;
+        max-width: 100%;
+        color: #32453A !important;
+        font-size: 12px;
+        line-height: 1.4;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+
+      .event-modal-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        max-width: 140px;
+      }
+
+      .modern-email-toast,
+      .scan-live-status,
+      .audit-complete-banner {
+        padding: 11px 12px;
+        gap: 8px;
+      }
+    }
+  `;
+  document.head.appendChild(style);
+}
+
+addResultsUiStyles();
+ensureResultsToolbarExtras();
+
+/* Modal styles */
+
+function addModalStyles() {
+  if (document.getElementById("event-modal-styles")) return;
+
+  const style = document.createElement("style");
+  style.id = "event-modal-styles";
+
+  style.textContent = `
+    @keyframes eventModalPopIn {
+      from {
+        opacity: 0;
+        transform: translateY(8px) scale(0.985);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+    }
+
+    .event-modal-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 9998;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      background: rgba(15, 29, 23, 0.65);
+      backdrop-filter: blur(4px);
+    }
+
+    .event-modal-overlay.is-open {
+      display: flex;
+    }
+
+    .event-modal {
+      position: relative;
+      width: min(640px, 100%);
+      max-width: 100%;
+      min-width: 0;
+      max-height: calc(100dvh - 32px);
+      overflow-y: auto;
+      overflow-x: hidden;
+      overscroll-behavior: contain;
+      padding: 18px 22px 20px;
+      border-radius: 14px;
+      border: 1px solid #C8D9CD;
+      background: #fff;
+      color: #2B3830;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.22);
+      box-sizing: border-box;
+      animation: eventModalPopIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+
+    .event-modal-header {
+      position: sticky;
+      top: -18px;
+      z-index: 2;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      min-width: 0;
+      background: #ffffff;
+      margin: 0 0 14px;
+      padding: 2px 0 12px;
+      border-bottom: 1px solid #dce6df;
+    }
+
+    .event-modal-heading {
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    .event-modal-heading h2 {
+      margin: 0 0 6px;
+      color: #053827;
+      font-size: clamp(18px, 2vw, 21px);
+      line-height: 1.28;
+      overflow-wrap: anywhere;
+    }
+
+    .event-modal-close {
+      flex: 0 0 34px;
+      margin-left: auto;
+      width: 34px;
+      height: 34px;
+      min-height: 34px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid #cddbd1;
+      border-radius: 50%;
+      background: #eef5f0;
+      color: #053827 !important;
+      font-size: 22px;
+      line-height: 1;
+      cursor: pointer;
+    }
+
+    .event-modal-close:hover {
+      background: #00573d;
+      color: #ffffff !important;
+    }
+
+    .event-modal-close:focus-visible {
+      outline: 2px solid #6c7e44;
+      outline-offset: 2px;
+    }
+
+    .event-modal-body {
+      min-width: 0;
+    }
+
+    .event-modal-section {
+      min-width: 0;
+      margin: 0 0 16px;
+    }
+
+    .event-modal-section:last-child {
+      margin-bottom: 0;
+    }
+
+    .event-modal-section h3 {
+      margin: 0 0 8px;
+      color: #053827;
+      font-size: 14.5px;
+      line-height: 1.35;
+      overflow-wrap: break-word;
+    }
+
+    .event-modal-section > p {
+      margin: 0;
+      color: #28382E;
+      font-size: 13.5px;
+      line-height: 1.55;
+      overflow-wrap: anywhere;
+    }
+
+    .event-modal-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .event-modal-field {
+      min-width: 0;
+      padding: 9px 12px;
+      border: 1px solid #d7e4db;
+      border-radius: 9px;
+      background: #f5f9f6;
+      overflow-wrap: anywhere;
+    }
+
+    .event-modal-field b {
+      display: block;
+      margin-bottom: 3px;
+      color: #485b4f;
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    .event-modal-field span,
+    .event-modal-field a {
+      color: #1F2F25;
+      font-size: 13px;
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+    }
+
+    .event-modal-field a,
+    .event-modal-link {
+      color: #00573d;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
+    .event-modal-field a:hover,
+    .event-modal-link:hover {
+      color: #6c7e44;
+    }
+
+    .event-modal-findings {
+      margin: 0;
+      padding: 10px 14px 10px 28px;
+      border: 1px solid #ebd089;
+      border-radius: 9px;
+      background: #fff7e0;
+      color: #36290d;
+      font-size: 13px;
+      line-height: 1.55;
+      overflow-wrap: anywhere;
+    }
+
+    .event-modal-findings li + li {
+      margin-top: 5px;
+    }
+
+    .event-modal-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .event-modal-action {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      max-width: 100%;
+      min-height: 36px;
+      padding: 7px 14px;
+      border: 1px solid #00573d;
+      border-radius: 8px;
+      background: #00573d;
+      color: #fff;
+      font-size: 13px;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+      white-space: nowrap;
+      box-sizing: border-box;
+    }
+
+    .event-modal-action:hover {
+      border-color: #6c7e44;
+      background: #6c7e44;
+      color: #fff;
+    }
+
+    .event-modal-muted {
+      margin: 0;
+      color: #55665b;
+      font-size: 12.5px;
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+
+    .event-screenshot-overlay {
+      z-index: 10000;
+    }
+
+    .event-screenshot-modal {
+      width: min(860px, 100%);
+      max-height: calc(100dvh - 32px);
+      padding: 16px 18px 18px;
+    }
+
+    .event-screenshot-modal .event-modal-header {
+      top: -16px;
+      align-items: center;
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+    }
+
+    .event-screenshot-modal .event-modal-header h2 {
+      margin: 0;
+      font-size: clamp(15px, 1.8vw, 18px);
+    }
+
+    .event-screenshot-image-wrap {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 120px;
+      max-height: calc(100dvh - 125px);
+      max-width: 100%;
+      overflow: auto;
+      border-radius: 8px;
+      background: #f1f3f0;
+    }
+
+    .event-screenshot-image-wrap img {
+      display: block;
+      max-width: 100%;
+      width: auto;
+      height: auto;
+      max-height: calc(100dvh - 135px);
+      object-fit: contain;
+    }
+
+    .event-view-details {
+      flex: 0 0 auto;
+      max-width: 100%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border: 1px solid #004A33;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #006647 0%, #004A33 100%);
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1.2;
+      text-decoration: none !important;
+      cursor: pointer;
+      white-space: nowrap;
+      box-sizing: border-box;
+      box-shadow: 0 4px 10px rgba(0, 87, 61, 0.18);
+      transition: transform 0.15s ease, box-shadow 0.18s ease, background 0.18s ease;
+    }
+
+    .event-view-details:hover,
+    .event-view-details:focus-visible {
+      color: #ffffff !important;
+      background: linear-gradient(135deg, #0B7D59 0%, #00593D 100%);
+      border-color: #00593D;
+      transform: translateY(-1px);
+      box-shadow: 0 7px 16px rgba(0, 87, 61, 0.24);
+      text-decoration: none;
+      outline: none;
+    }
+
+    body.event-modal-open {
+      overflow: hidden;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .event-modal {
+        animation: none !important;
+      }
+    }
+
+    @media (max-width: 900px) {
+      .event-modal-overlay {
+        padding: 14px;
+      }
+
+      .event-modal {
+        width: min(600px, 100%);
+        max-height: calc(100dvh - 28px);
+        padding: 16px 18px 18px;
+      }
+
+      .event-modal-header {
+        top: -16px;
+      }
+
+      .event-modal-grid {
+        gap: 9px;
+      }
+
+      .event-screenshot-modal {
+        width: min(760px, 100%);
+        padding: 14px 16px 16px;
+      }
+
+      .event-screenshot-modal .event-modal-header {
+        top: -14px;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .event-modal-overlay {
+        padding: 10px;
+      }
+
+      .event-modal {
+        width: 100%;
+        padding: 14px 14px 16px;
+        max-height: calc(100dvh - 20px);
+        border-radius: 12px;
+      }
+
+      .event-modal-header {
+        top: -14px;
+        gap: 10px;
+        margin-bottom: 12px;
+        padding-bottom: 10px;
+      }
+
+      .event-modal-heading h2 {
+        font-size: 17px;
+      }
+
+      .event-modal-close {
+        flex: 0 0 32px;
+        width: 32px;
+        height: 32px;
+        min-height: 32px;
+        font-size: 20px;
+      }
+
+      .event-modal-grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 8px;
+      }
+
+      .event-modal-findings {
+        padding: 9px 12px 9px 26px;
+        font-size: 12.5px;
+      }
+
+      .event-modal-action {
+        width: 100%;
+        white-space: normal;
+        text-align: center;
+      }
+
+      .event-screenshot-modal {
+        padding: 12px;
+      }
+
+      .event-screenshot-modal .event-modal-header {
+        top: -12px;
+      }
+
+      .event-screenshot-image-wrap {
+        min-height: 110px;
+        max-height: calc(100dvh - 105px);
+      }
+
+      .event-screenshot-image-wrap img {
+        max-height: calc(100dvh - 115px);
+      }
+
+      .event-card-footer {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+      }
+
+      .event-view-details {
+        width: 100%;
+      }
+    }
+
+    @media (max-width: 375px) {
+      .event-modal-overlay {
+        padding: 8px;
+      }
+
+      .event-modal {
+        padding: 12px 11px 14px;
+        max-height: calc(100dvh - 16px);
+        border-radius: 10px;
+      }
+
+      .event-modal-header {
+        top: -12px;
+        gap: 8px;
+        margin-bottom: 10px;
+        padding-bottom: 9px;
+      }
+
+      .event-modal-heading h2 {
+        font-size: 16px;
+      }
+
+      .event-modal-section {
+        margin-bottom: 12px;
+      }
+
+      .event-modal-section h3 {
+        margin-bottom: 6px;
+        font-size: 14px;
+      }
+
+      .event-modal-field {
+        padding: 8px 10px;
+      }
+
+      .event-modal-action {
+        min-height: 36px;
+        padding: 7px 12px;
+        font-size: 12.5px;
+      }
+    }
+  `;
+
+  document.head.appendChild(style);
+}
+
+/* Create modal elements */
+
+function createModal(id, extraClass = "") {
+  let modal = document.getElementById(id);
+
+  if (modal) return modal;
+
+  modal = document.createElement("div");
+  modal.id = id;
+  modal.className = `event-modal-overlay ${extraClass}`.trim();
+  modal.setAttribute("aria-hidden", "true");
+
+  modal.innerHTML = `
+    <div class="event-modal" role="dialog" aria-modal="true">
+      <div class="event-modal-header">
+        <div class="event-modal-heading"></div>
+        <button type="button" class="event-modal-close" aria-label="Close dialog">×</button>
+      </div>
+      <div class="event-modal-body"></div>
+    </div>
+  `;
+
+  document.body.appendChild(modal);
+
+  modal.addEventListener("click", event => {
+    if (event.target === modal) {
+      closeModal(modal);
+    }
+  });
+
+  modal.querySelector(".event-modal-close").addEventListener("click", () => {
+    closeModal(modal);
+  });
+
+  return modal;
+}
+
+function openModal(modal) {
+  modal.classList.add("is-open");
+  modal.setAttribute("aria-hidden", "false");
+  document.body.classList.add("event-modal-open");
+
+  const closeButton = modal.querySelector(".event-modal-close");
+
+  if (closeButton) closeButton.focus();
+}
+
+function closeModal(modal) {
+  modal.classList.remove("is-open");
+  modal.setAttribute("aria-hidden", "true");
+
+  if (!document.querySelector(".event-modal-overlay.is-open")) {
+    document.body.classList.remove("event-modal-open");
+  }
+}
+
+function closeAllModals() {
+  document.querySelectorAll(".event-modal-overlay.is-open").forEach(modal => {
+    closeModal(modal);
+  });
+}
+
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    closeAllModals();
+  }
+});
+
+addModalStyles();
+
+const eventDetailsModal = createModal("eventDetailsModal");
+const screenshotModal = createModal(
+  "eventScreenshotModal",
+  "event-screenshot-overlay"
+);
+
+eventDetailsModal.querySelector(".event-modal").setAttribute(
+  "aria-labelledby",
+  "eventDetailsTitle"
+);
+
+screenshotModal.querySelector(".event-modal").classList.add(
+  "event-screenshot-modal"
+);
+
+/* Screenshot popup */
+
+function openScreenshot(url, title) {
+  const safeUrl = getSafeUrl(url);
+
+  const heading = screenshotModal.querySelector(".event-modal-heading");
+  const body = screenshotModal.querySelector(".event-modal-body");
+
+  heading.innerHTML = `
+    <h2>${escapeHtml(title || "Event screenshot")}</h2>
+  `;
+
+  if (!safeUrl) {
+    body.innerHTML = `
+      <p class="event-modal-muted">Screenshot unavailable.</p>
+    `;
+    openModal(screenshotModal);
+    return;
+  }
+
+  body.innerHTML = `
+    <div class="event-screenshot-image-wrap">
+      <img
+        src="${escapeHtml(safeUrl)}"
+        alt="Captured event card screenshot"
+      >
+    </div>
+  `;
+
+  const image = body.querySelector("img");
+
+  if (image) {
+    image.addEventListener(
+      "error",
+      () => {
+        const currentImg = screenshotModal.querySelector(".event-screenshot-image-wrap img");
+        if (currentImg && currentImg.src === safeUrl) {
+          body.innerHTML = `
+            <p class="event-modal-muted">
+              Screenshot unavailable. The saved image could not be loaded.
+            </p>
+          `;
+        }
+      },
+      { once: true }
+    );
+  }
+
+  openModal(screenshotModal);
+}
+
+/* Event details popup */
+
+function openEventDetails(event) {
+  const heading = eventDetailsModal.querySelector(".event-modal-heading");
+  const body = eventDetailsModal.querySelector(".event-modal-body");
+
+  const title = cleanDisplay(event.title) || "Untitled event";
+  const pageLocation = getActualPageLocation(event);
+  const findings = getAuditFindings(event);
+  const registrationUrl = getSafeUrl(event.registrationUrl);
+  const screenshotUrl = getEventScreenshotUrl(event);
+
+  const status = event.status === "expired" ? "expired" : "upcoming";
+  const statusLabel = getStatusLabel(status);
+
+  heading.innerHTML = `
+    <h2 id="eventDetailsTitle">${escapeHtml(title)}</h2>
+    <span class="status ${escapeHtml(status)}">
+      ${escapeHtml(statusLabel)}
+    </span>
+  `;
+
+  const findingsContent = findings.length
+    ? `
+      <ul class="event-modal-findings">
+        ${findings.map(item => `<li>${escapeHtml(item)}</li>`).join("")}
+      </ul>
+    `
+    : `
+      <p class="event-modal-muted">
+        No additional audit findings recorded.
+      </p>
+    `;
+
+  const registrationContent = registrationUrl
+    ? `
+      <a class="event-modal-action"
+         href="${escapeHtml(registrationUrl)}"
+         target="_blank"
+         rel="noopener noreferrer">
+        Registration Link ↗
+      </a>
+    `
+    : `
+      <span class="event-modal-muted">Registration link unavailable.</span>
+    `;
+
+  const screenshotContent = screenshotUrl
+    ? `
+      <button
+        type="button"
+        class="event-modal-action"
+        id="viewEventScreenshot"
+      >
+        View Screenshot ↗
+      </button>
+    `
+    : `
+      <span class="event-modal-muted">Screenshot unavailable.</span>
+    `;
+
+  body.innerHTML = `
+    <section class="event-modal-section">
+      <h3>Event Information</h3>
+
+      <div class="event-modal-grid">
+        <div class="event-modal-field">
+          <b>Status</b>
+          <span>${escapeHtml(statusLabel)}</span>
+        </div>
+
+        <div class="event-modal-field">
+          <b>Event date</b>
+          <span>${escapeHtml(cleanDisplay(event.date) || "Not available")}</span>
+        </div>
+
+        <div class="event-modal-field">
+          <b>Venue</b>
+          <span>${escapeHtml(cleanDisplay(event.venue) || "Not available")}</span>
+        </div>
+
+        <div class="event-modal-field">
+          <b>CE credit</b>
+          <span>${escapeHtml(cleanDisplay(event.credit) || "Not available")}</span>
+        </div>
+
+        <div class="event-modal-field">
+          <b>Tab</b>
+          <span>${escapeHtml(cleanDisplay(event.tab) || "—")}</span>
+        </div>
+
+        <div class="event-modal-field">
+          <b>Accordion</b>
+          <span>${escapeHtml(cleanDisplay(event.accordion) || "—")}</span>
+        </div>
+
+        <div class="event-modal-field">
+          <b>Page location</b>
+          <span>${escapeHtml(pageLocation || "—")}</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="event-modal-section">
+      <h3>Description</h3>
+      <p>${escapeHtml(cleanDisplay(event.description) || "No description available.")}</p>
+    </section>
+
+    <section class="event-modal-section">
+      <h3>Audit Findings</h3>
+      ${findingsContent}
+    </section>
+
+    <section class="event-modal-section">
+      <h3>Registration Link</h3>
+
+      <div class="event-modal-actions">
+        ${registrationContent}
+      </div>
+    </section>
+
+    <section class="event-modal-section">
+      <h3>Event Screenshot</h3>
+      <div class="event-modal-actions">
+        ${screenshotContent}
+      </div>
+    </section>
+  `;
+
+  const screenshotButton = body.querySelector("#viewEventScreenshot");
+
+  if (screenshotButton) {
+    screenshotButton.addEventListener("click", () => {
+      openScreenshot(screenshotUrl, title);
+    });
+  }
+
+  openModal(eventDetailsModal);
+}
+
+/* Event cards */
+
+function renderEvents(animateCards = false) {
+  if (!eventList) return;
+
+  ensureResultsToolbarExtras();
+  syncResultsFilterUi();
+
+  const filter = statusFilter ? statusFilter.value : "all";
+  const query = resultsSearchQuery;
+
+  const events = latestResults
+    .map((event, index) => ({ event, index }))
+    .filter(({ event }) => {
+      const normalizedStatus = event.status === "expired" ? "expired" : "upcoming";
+      if (filter !== "all" && normalizedStatus !== filter) {
+        return false;
+      }
+
+      if (!query) return true;
+
+      const haystack = [
+        event.title,
+        event.date,
+        event.venue,
+        event.credit,
+        event.tab,
+        event.accordion,
+        getActualPageLocation(event),
+        event.description,
+        getAuditFindings(event).join(" ")
+      ]
+        .map(part => cleanDisplay(part).toLowerCase())
+        .join(" ");
+
+      return haystack.includes(query);
+    });
+
+  if (!events.length) {
+    eventList.innerHTML =
+      '<div class="empty-state">No event cards match this filter or search.</div>';
+    return;
+  }
+
+  eventList.innerHTML = events.map(({ event, index }, displayIdx) => {
+    const status = event.status === "expired" ? "expired" : "upcoming";
+
+    const title = cleanDisplay(event.title) || "Untitled event";
+    const pageLocation = getActualPageLocation(event);
+    const findingsCount = getAuditFindings(event).length;
+    const creditText = cleanDisplay(event.credit);
+    const delayMs = Math.min(displayIdx * 35, 350);
+
+    return `
+      <article
+        class="event-card ${status}${animateCards ? " is-entering" : ""}"
+        style="${animateCards ? `animation-delay: ${delayMs}ms;` : ""}"
+      >
+        <div class="card-top">
+          <div>
+            <h4>${escapeHtml(title)}</h4>
+          </div>
+
+          <div class="event-card-badges">
+            ${findingsCount > 0 ? `<span class="event-finding-tag">${findingsCount} Finding${findingsCount > 1 ? "s" : ""}</span>` : ""}
+            <span class="status ${status}">
+              ${escapeHtml(getStatusLabel(status))}
+            </span>
+          </div>
+        </div>
+
+        <p class="event-description">
+          ${escapeHtml(shorten(event.description))}
+        </p>
+
+        <div class="event-details">
+          <div class="detail">
+            <b>Event date</b>
+            ${escapeHtml(cleanDisplay(event.date) || "Not available")}
+          </div>
+
+          <div class="detail">
+            <b>Venue</b>
+            ${escapeHtml(cleanDisplay(event.venue) || "Not available")}
+          </div>
+
+          ${creditText ? `
+            <div class="detail">
+              <b>CE credit</b>
+              ${escapeHtml(creditText)}
+            </div>
+          ` : ""}
+        </div>
+
+        <div class="event-card-footer">
+          <span class="event-card-location">
+            ${escapeHtml(pageLocation ? `Page location: ${pageLocation}` : "")}
+          </span>
+
+          <button
+            type="button"
+            class="event-view-details"
+            data-event-index="${index}"
+          >
+            View Details <span aria-hidden="true">→</span>
+          </button>
+        </div>
+      </article>
+    `;
+  }).join("");
+}
+
+/* Event details button handling */
+
+if (eventList) {
+  eventList.addEventListener("click", event => {
+    const button = event.target.closest("[data-event-index]");
+
+    if (!button) return;
+
+    const index = Number(button.dataset.eventIndex);
+
+    if (!Number.isInteger(index) || !latestResults[index]) return;
+
+    openEventDetails(latestResults[index]);
+  });
+}
+
+/* Completion banner inside scan-panel */
+
+function clearAuditCompletionBanner() {
+  document
+    .querySelectorAll(".audit-complete-banner")
+    .forEach(banner => banner.remove());
+}
+
+function renderAuditCompletionBanner(data) {
+  const scanPanel = document.querySelector(".scan-panel");
+  if (!scanPanel) return;
+
+  clearAuditCompletionBanner();
+
+  const total = data.total ?? latestResults.length;
+  const expired = data.expired ?? latestResults.filter(item => item.status === "expired").length;
+  const upcoming = data.upcoming ?? latestResults.filter(item => item.status !== "expired").length;
+
+  const banner = document.createElement("div");
+  banner.className = "audit-complete-banner";
+  banner.setAttribute("role", "status");
+  banner.setAttribute("aria-live", "polite");
+
+  banner.innerHTML = `
+    <div class="audit-complete-banner-left">
+      <span class="audit-complete-badge" aria-hidden="true">✓</span>
+      <div>
+        <p class="audit-complete-title">Audit Complete</p>
+        <p class="audit-complete-sub">
+          Reviewed ${total} event listing(s) · Finished ${formatDate(data.scannedAt)}
+        </p>
+      </div>
+    </div>
+    <div class="audit-complete-pills">
+      <span class="audit-complete-pill is-expired">${expired} Expired</span>
+      <span class="audit-complete-pill is-upcoming">${upcoming} Upcoming</span>
+    </div>
+  `;
+
+  scanPanel.appendChild(banner);
+}
+
+/* CSV and Excel export */
+
+function csvCell(value) {
+  return `"${String(value ?? "").replace(/"/g, '""')}"`;
+}
+
+function getExportData() {
+  const headers = [
+    "Status",
+    "Title",
+    "Date",
+    "Description",
+    "Venue",
+    "CE Credit",
+    "Tab",
+    "Accordion",
+    "Page Location",
+    "Audit Findings",
+    "Registration URL",
+    "Page URL",
+    "Screenshot URL",
+    "Screenshot Status"
+  ];
+
+  const rows = latestResults.map(event => {
+    const screenshotUrl = getEventScreenshotUrl(event);
+    const status = event.status === "expired" ? "expired" : "upcoming";
+
+    return [
+      status,
+      event.title,
+      event.date,
+      event.description,
+      event.venue,
+      event.credit,
+      cleanDisplay(event.tab),
+      cleanDisplay(event.accordion),
+      getActualPageLocation(event),
+      getAuditFindings(event).join(" | "),
+      event.registrationUrl,
+      event.sourceUrl,
+      screenshotUrl,
+      screenshotUrl ? "Available" : "Unavailable"
+    ];
+  });
+
+  return { headers, rows };
+}
+
+function sanitizeClientSheetName(rawName, usedNames = new Set()) {
+  const cleaned = String(rawName || "General Events")
+    .replace(/[\\/?*[\]:]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 31) || "General Events";
+
+  let candidate = cleaned;
+  let counter = 2;
+
+  while (usedNames.has(candidate.toLowerCase())) {
+    const suffix = ` (${counter})`;
+    candidate = `${cleaned.slice(0, Math.max(1, 31 - suffix.length))}${suffix}`;
+    counter++;
+  }
+
+  usedNames.add(candidate.toLowerCase());
+  return candidate;
+}
+
+function getClientSplitGroupKey(event) {
+  const key = cleanDisplay(
+    event.tab ||
+    event.category ||
+    getActualPageLocation(event) ||
+    "General Events"
+  );
+  return key || "General Events";
+}
+
+function populateClientStyledExcelSheet(worksheet, headers, eventRows, labelText) {
+  const colors = {
+    greenPrimary: "FF00573D",
+    greenDark: "FF084726",
+    greenSoft: "FFEDF4EF",
+    greenBorder: "FFC5D1C8",
+    zebraRow: "FFF7F9F7",
+    white: "FFFFFFFF",
+    textDark: "FF303B35",
+    expiredBg: "FFFBEEEC",
+    expiredText: "FF9D3029",
+    expiredBorder: "FFE5BDB6",
+    upcomingBg: "FFEAF4EC",
+    upcomingText: "FF17633D"
+  };
+
+  worksheet.views = [{ state: "frozen", ySplit: 4 }];
+
+  worksheet.mergeCells("A1:N1");
+  const banner = worksheet.getCell("A1");
+  banner.value = `STANDARD PROCESS · EVENTS CONTENT MONITOR — ${labelText}`;
+  banner.font = { name: "Calibri", size: 12, bold: true, color: { argb: colors.white } };
+  banner.fill = { type: "pattern", pattern: "solid", fgColor: { argb: colors.greenDark } };
+  banner.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
+  worksheet.getRow(1).height = 26;
+
+  const expiredTotal = eventRows.filter(r => String(r[0]).toLowerCase() === "expired").length;
+  worksheet.mergeCells("A2:N2");
+  const sub = worksheet.getCell("A2");
+  sub.value = `Total Rows: ${eventRows.length}   |   Expired (Highlighted): ${expiredTotal}`;
+  sub.font = {
+    name: "Calibri",
+    size: 10,
+    bold: true,
+    color: { argb: expiredTotal > 0 ? colors.expiredText : colors.greenPrimary }
+  };
+  sub.fill = {
+    type: "pattern",
+    pattern: "solid",
+    fgColor: { argb: expiredTotal > 0 ? colors.expiredBg : colors.greenSoft }
+  };
+  sub.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
+  worksheet.getRow(2).height = 21;
+
+  worksheet.getRow(3).height = 6;
+
+  const headerRow = worksheet.getRow(4);
+  headerRow.height = 25;
+  headers.forEach((h, idx) => {
+    const cell = headerRow.getCell(idx + 1);
+    cell.value = h;
+    cell.font = { name: "Calibri", size: 11, bold: true, color: { argb: colors.white } };
+    cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: colors.greenPrimary } };
+    cell.alignment = { vertical: "middle", horizontal: idx === 0 ? "center" : "left", wrapText: true };
+    cell.border = {
+      top: { style: "thin", color: { argb: colors.greenDark } },
+      bottom: { style: "medium", color: { argb: colors.greenDark } },
+      left: { style: "thin", color: { argb: colors.greenSoft } },
+      right: { style: "thin", color: { argb: colors.greenSoft } }
+    };
+  });
+
+  eventRows.forEach((rowVals, rIdx) => {
+    const row = worksheet.getRow(5 + rIdx);
+    const statusLower = String(rowVals[0] || "").toLowerCase();
+    const isExpired = statusLower === "expired";
+    const isUpcoming = !isExpired;
+
+    let baseFill = rIdx % 2 === 1 ? colors.zebraRow : colors.white;
+    let borderArgb = colors.greenBorder;
+    if (isExpired) {
+      baseFill = colors.expiredBg;
+      borderArgb = colors.expiredBorder;
+    }
+
+    rowVals.forEach((val, cIdx) => {
+      const cell = row.getCell(cIdx + 1);
+      cell.value = val ?? "";
+
+      let fg = colors.textDark;
+      let bold = false;
+      let fillArgb = baseFill;
+
+      if (cIdx === 0) {
+        bold = true;
+        if (isExpired) {
+          fg = colors.expiredText;
+          fillArgb = colors.expiredBg;
+        } else if (isUpcoming) {
+          fg = colors.upcomingText;
+          fillArgb = colors.upcomingBg;
+        }
+      } else if (isExpired && (cIdx === 1 || cIdx === 2 || cIdx === 9)) {
+        fg = colors.expiredText;
+        bold = cIdx === 1;
+      }
+
+      cell.font = { name: "Calibri", size: 10.5, bold, color: { argb: fg } };
+      cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: fillArgb } };
+      cell.alignment = { vertical: "top", horizontal: cIdx === 0 ? "center" : "left", wrapText: true };
+      cell.border = {
+        top: { style: "thin", color: { argb: borderArgb } },
+        bottom: { style: "thin", color: { argb: borderArgb } },
+        left: { style: "thin", color: { argb: borderArgb } },
+        right: { style: "thin", color: { argb: borderArgb } }
+      };
+    });
+
+    row.height = String(rowVals[3] || "").length > 140 ? 40 : 24;
+  });
+
+  worksheet.autoFilter = `A4:N${Math.max(4, 4 + eventRows.length)}`;
+
+  const widths = [14, 34, 24, 46, 28, 18, 22, 24, 34, 36, 36, 36, 40, 18];
+  headers.forEach((h, idx) => {
+    const maxLen = eventRows.reduce(
+      (acc, r) => Math.max(acc, Math.min(46, String(r[idx] ?? "").split("\n")[0].length)),
+      h.length
+    );
+    worksheet.getColumn(idx + 1).width = Math.max(widths[idx] || 18, Math.min(46, maxLen + 4));
+  });
+}
+
+function buildStyledSheet(sheetLib, headers, rows, columnWidths) {
+  const worksheet = sheetLib.utils.aoa_to_sheet([
+    headers,
+    ...rows
+  ]);
+
+  worksheet["!cols"] = columnWidths;
+
+  if (worksheet["!ref"]) {
+    worksheet["!autofilter"] = {
+      ref: worksheet["!ref"]
+    };
+  }
+
+  return worksheet;
+}
+
+function exportCsv(headers, rows, fileName) {
+  const csv = [headers, ...rows]
+    .map(row => row.map(csvCell).join(","))
+    .join("\r\n");
+
+  const blob = new Blob(
+    ["\uFEFF" + csv],
+    { type: "text/csv;charset=utf-8;" }
+  );
+
+  const downloadUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+
+  link.href = downloadUrl;
+  link.download = `${fileName}.csv`;
+
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+
+  setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+}
+
+async function exportExcel(headers, rows, fileName, isMultiTab = true) {
+  if (window.ExcelJS && window.ExcelJS.Workbook) {
+    const workbook = new window.ExcelJS.Workbook();
+    workbook.creator = "Standard Process Events Content Monitor";
+
+    if (!isMultiTab) {
+      const sheet = workbook.addWorksheet("Events Audit");
+      populateClientStyledExcelSheet(sheet, headers, rows, "ALL EVENTS (SINGLE TAB)");
+    } else {
+      const usedNames = new Set();
+      const overview = workbook.addWorksheet(sanitizeClientSheetName("Overview", usedNames));
+      populateClientStyledExcelSheet(overview, headers, rows, "OVERVIEW (ALL EVENTS)");
+
+      const groups = new Map();
+      latestResults.forEach((ev, idx) => {
+        const row = rows[idx];
+        if (!row) return;
+        const key = getClientSplitGroupKey(ev);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(row);
+      });
+
+      for (const [groupName, groupRows] of groups.entries()) {
+        const tabName = sanitizeClientSheetName(groupName, usedNames);
+        const tabSheet = workbook.addWorksheet(tabName);
+        populateClientStyledExcelSheet(tabSheet, headers, groupRows, groupName.toUpperCase());
+      }
+    }
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    const blob = new Blob(
+      [buffer],
+      { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }
+    );
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${fileName}.xlsx`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return;
+  }
+
+  const sheetLib = window.XLSX;
+  if (!sheetLib) {
+    throw new Error(
+      "Excel export library is unavailable. Please refresh the page and try again."
+    );
+  }
+
+  const columnWidths = [
+    { wch: 14 }, { wch: 35 }, { wch: 25 }, { wch: 50 }, { wch: 30 },
+    { wch: 18 }, { wch: 25 }, { wch: 30 }, { wch: 45 }, { wch: 45 },
+    { wch: 45 }, { wch: 45 }, { wch: 55 }, { wch: 20 }
+  ];
+
+  const workbook = sheetLib.utils.book_new();
+
+  if (isMultiTab) {
+    const usedNames = new Set();
+    sheetLib.utils.book_append_sheet(
+      workbook,
+      buildStyledSheet(sheetLib, headers, rows, columnWidths),
+      sanitizeClientSheetName("Overview", usedNames)
+    );
+
+    const groups = new Map();
+    latestResults.forEach((ev, idx) => {
+      const row = rows[idx];
+      if (!row) return;
+      const key = getClientSplitGroupKey(ev);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(row);
+    });
+
+    for (const [groupName, groupRows] of groups.entries()) {
+      sheetLib.utils.book_append_sheet(
+        workbook,
+        buildStyledSheet(sheetLib, headers, groupRows, columnWidths),
+        sanitizeClientSheetName(groupName, usedNames)
+      );
+    }
+  } else {
+    sheetLib.utils.book_append_sheet(
+      workbook,
+      buildStyledSheet(sheetLib, headers, rows, columnWidths),
+      "Events Audit"
+    );
+  }
+
+  sheetLib.writeFile(workbook, `${fileName}.xlsx`);
+}
+
+async function exportResults() {
+  if (!latestResults.length) {
+    if (scanMessage) {
+      scanMessage.textContent =
+        "There are no event records to export.";
+
+      scanMessage.className = "scan-message error";
+    }
+    return;
+  }
+
+  const { headers, rows } = getExportData();
+
+  const fileName =
+    `event-audit-${new Date().toISOString().slice(0, 10)}`;
+
+  const selectedFormat = normalizeReportFormatValue(
+    exportFormat ? exportFormat.value : "xlsx-tabs",
+    "xlsx-tabs"
+  );
+
+  try {
+    if (selectedFormat === "xlsx-tabs") {
+      await exportExcel(headers, rows, fileName, true);
+    } else if (selectedFormat === "xlsx-single") {
+      await exportExcel(headers, rows, fileName, false);
+    } else {
+      exportCsv(headers, rows, fileName);
+    }
+  } catch (error) {
+    if (scanMessage) {
+      scanMessage.textContent =
+        error.message || "Unable to export the audit results.";
+
+      scanMessage.className = "scan-message error";
+    }
+  }
+}
+
+/* Dashboard counts */
+
+function updateDashboardCounts(data, fallbackUrl = "") {
+  const totalEl = document.getElementById("totalCount");
+  const expiredEl = document.getElementById("expiredCount");
+  const upcomingEl = document.getElementById("upcomingCount");
+  const reviewEl = document.getElementById("reviewCount");
+  const scanMetaEl = document.getElementById("scanMeta");
+
+  const totalValue = data.total ?? latestResults.length;
+  const expiredValue =
+    data.expired ??
+    latestResults.filter(item => item.status === "expired").length;
+  const upcomingValue =
+    data.upcoming ??
+    latestResults.filter(item => item.status !== "expired").length;
+
+  animateCounterValue(totalEl, totalValue);
+  animateCounterValue(expiredEl, expiredValue);
+  animateCounterValue(upcomingEl, upcomingValue);
+
+  if (reviewEl) {
+    const reviewCard = reviewEl.closest(".stat-card, .metric-card, [data-stat='review']");
+    if (reviewCard) {
+      reviewCard.style.display = "none";
+    }
+  }
+
+  if (scanMetaEl) {
+    scanMetaEl.textContent =
+      `Scanned ${formatDate(data.scannedAt)} · ${data.pageUrl || fallbackUrl}`;
+  }
+}
+
+/* Block left-side manual audit ONLY while a scheduled audit is actively running */
+
+function setScheduleActiveState(active) {
+  scheduleIsActive = Boolean(active);
+}
+
+function setScheduledScanRunning(running) {
+  scheduledScanRunning = Boolean(running);
+  syncManualScanLock();
+}
+
+function clearModernEmailStatusCard() {
+  const schedulePanel = scheduleMessage?.parentElement;
+  if (!schedulePanel) return;
+  schedulePanel.querySelectorAll(".modern-email-toast").forEach(el => el.remove());
+  lastRenderedRunKey = "";
+}
+
+function renderModernEmailStatusCard(latest) {
+  const schedulePanel = scheduleMessage?.parentElement;
+  if (!schedulePanel || !latest) return;
+
+  const runKey = `${latest.status}-${latest.completedAt || latest.startedAt || ""}`;
+  if (runKey === lastRenderedRunKey) return;
+  lastRenderedRunKey = runKey;
+
+  schedulePanel.querySelectorAll(".modern-email-toast").forEach(el => el.remove());
+
+  if (latest.status === "completed" && latest.emailSent) {
+    const recipientsText = Array.isArray(latest.recipients) && latest.recipients.length
+      ? latest.recipients.join(", ")
+      : "configured recipients";
+    const totalCount = latest.summary?.total ?? 0;
+
+    const card = document.createElement("div");
+    card.className = "modern-email-toast is-success";
+    card.setAttribute("role", "status");
+    card.innerHTML = `
+      <div class="modern-email-toast-icon" aria-hidden="true">✓</div>
+      <div class="modern-email-toast-content">
+        <div class="modern-email-toast-title">Audit Done · Report Sent on Email Successfully</div>
+        <div class="modern-email-toast-meta">
+          Scanned ${escapeHtml(String(totalCount))} card(s) · Sent to ${escapeHtml(recipientsText)} · ${escapeHtml(formatDate(latest.completedAt))}
+        </div>
+      </div>
+    `;
+    schedulePanel.appendChild(card);
+  } else if (latest.status === "failed") {
+    const card = document.createElement("div");
+    card.className = "modern-email-toast is-error";
+    card.setAttribute("role", "alert");
+    card.innerHTML = `
+      <div class="modern-email-toast-icon" aria-hidden="true">!</div>
+      <div class="modern-email-toast-content">
+        <div class="modern-email-toast-title">Scheduled Audit Failed</div>
+        <div class="modern-email-toast-meta">${escapeHtml(latest.error || "Could not complete audit or send email.")}</div>
+      </div>
+    `;
+    schedulePanel.appendChild(card);
+  }
+}
+
+async function pollLatestScheduledScan() {
+  try {
+    const res = await fetch("/api/schedule/latest");
+    if (!res.ok) return;
+    const data = await res.json();
+
+    const isRunning = Boolean(data.running || data.latest?.status === "running");
+    setScheduledScanRunning(isRunning);
+
+    if (data.latest) {
+      renderModernEmailStatusCard(data.latest);
+    }
+  } catch {
+    // Ignore transient polling errors
+  }
+}
+
+/* Manual scan (left panel) */
+
+scanButton?.addEventListener("click", async () => {
+  if (scheduledScanRunning) {
+    syncManualScanLock();
+    return;
+  }
+
+  const url = pageUrlInput ? pageUrlInput.value.trim() : "";
+
+  if (!url) {
+    if (scanMessage) {
+      scanMessage.textContent =
+        "Please enter the Events page URL.";
+
+      scanMessage.className = "scan-message error";
+    }
+    return;
+  }
+
+  scanButton.disabled = true;
+  scanButton.textContent = "Scanning…";
+  clearAuditCompletionBanner();
+  setScanningUiState(true);
+
+  if (scanMessage) {
+    scanMessage.className = "scan-message";
+    scanMessage.textContent =
+      "Opening the page and checking its event cards. This may take a little time.";
+  }
+
+  try {
+    const response = await fetch("/api/scan", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ url })
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.error || "The scan failed.");
+    }
+
+    latestResults = Array.isArray(data.events) ? data.events : [];
+
+    updateDashboardCounts(data, url);
+
+    if (resultsSection) {
+      resultsSection.hidden = false;
+      resultsSection.classList.remove("is-revealing");
+      void resultsSection.offsetWidth;
+      resultsSection.classList.add("is-revealing");
+    }
+
+    renderEvents(true);
+
+    if (scanMessage) {
+      scanMessage.textContent = "";
+      scanMessage.className = "scan-message";
+    }
+
+    renderAuditCompletionBanner(data);
+  } catch (error) {
+    if (scanMessage) {
+      scanMessage.textContent =
+        error.message || "Something went wrong while scanning.";
+
+      scanMessage.className = "scan-message error";
+    }
+  } finally {
+    setScanningUiState(false);
+
+    if (!scheduledScanRunning) {
+      scanButton.disabled = false;
+      scanButton.innerHTML = INITIAL_SCAN_BUTTON_HTML;
+      if (pageUrlInput) pageUrlInput.disabled = false;
+    } else {
+      syncManualScanLock();
+    }
+  }
+});
+
+statusFilter?.addEventListener("change", () => renderEvents(false));
+exportButton?.addEventListener("click", exportResults);
+
+/* Schedule form (Gmail-style chips) */
+
+function showScheduleMessage(message, isError = false) {
+  if (!scheduleMessage) return;
+
+  scheduleMessage.textContent = message;
+  scheduleMessage.className = isError
+    ? "scan-message error"
+    : "scan-message";
+}
+
+function updateScheduleFields() {
+  if (!scheduleFrequency) return;
+
+  const frequency = scheduleFrequency.value;
+
+  if (scheduleDayOfWeekField) {
+    scheduleDayOfWeekField.hidden = frequency !== "weekly";
+  }
+
+  if (scheduleDayOfMonthField) {
+    scheduleDayOfMonthField.hidden = frequency !== "monthly";
+  }
+}
+
+function setScheduleStatus(enabled, label) {
+  if (!scheduleStatus) return;
+
+  scheduleStatus.textContent = label || (
+    enabled ? "Schedule active" : "Not scheduled"
+  );
+
+  scheduleStatus.classList.toggle("active", Boolean(enabled));
+}
+
+function renderEmailChips() {
+  if (!emailChipsContainer) return;
+
+  emailChipsContainer.innerHTML = recipientChips.map((item, idx) => `
+    <span class="email-chip ${item.valid ? "" : "is-invalid"}">
+      <span>${escapeHtml(item.address)}</span>
+      <button
+        type="button"
+        class="email-chip-remove"
+        aria-label="Remove ${escapeHtml(item.address)}"
+        data-chip-index="${idx}"
+      >×</button>
+    </span>
+  `).join("");
+}
+
+function addEmailsFromText(rawText) {
+  const tokens = String(rawText || "")
+    .split(/[\s,;]+/)
+    .map(t => t.trim())
+    .filter(Boolean);
+
+  if (!tokens.length) return;
+
+  const existingSet = new Set(recipientChips.map(c => c.address.toLowerCase()));
+
+  for (const token of tokens) {
+    const normalized = token.toLowerCase();
+    if (existingSet.has(normalized)) continue;
+    existingSet.add(normalized);
+
+    recipientChips.push({
+      address: normalized,
+      valid: EMAIL_SYNTAX_REGEX.test(normalized)
+    });
+  }
+
+  renderEmailChips();
+}
+
+function setRecipientChipsFromList(emails) {
+  const { valid } = parseRecipientEmails(emails);
+  recipientChips = valid.map(address => ({ address, valid: true }));
+  renderEmailChips();
+}
+
+emailChipBox?.addEventListener("click", event => {
+  if (event.target.closest(".email-chip-remove")) return;
+  scheduleEmail?.focus();
+});
+
+emailChipsContainer?.addEventListener("click", event => {
+  const removeBtn = event.target.closest("[data-chip-index]");
+  if (!removeBtn) return;
+
+  const idx = Number(removeBtn.dataset.chipIndex);
+  if (!Number.isInteger(idx) || idx < 0 || idx >= recipientChips.length) return;
+
+  recipientChips.splice(idx, 1);
+  renderEmailChips();
+  scheduleEmail?.focus();
+});
+
+scheduleEmail?.addEventListener("focus", () => {
+  emailChipBox?.classList.add("is-focused");
+});
+
+scheduleEmail?.addEventListener("blur", () => {
+  emailChipBox?.classList.remove("is-focused");
+  if (scheduleEmail.value.trim()) {
+    addEmailsFromText(scheduleEmail.value);
+    scheduleEmail.value = "";
+  }
+});
+
+scheduleEmail?.addEventListener("keydown", event => {
+  if (["Enter", ",", ";"].includes(event.key)) {
+    event.preventDefault();
+    if (scheduleEmail.value.trim()) {
+      addEmailsFromText(scheduleEmail.value);
+      scheduleEmail.value = "";
+    }
+  } else if (
+    event.key === "Backspace" &&
+    !scheduleEmail.value &&
+    recipientChips.length > 0
+  ) {
+    recipientChips.pop();
+    renderEmailChips();
+  }
+});
+
+scheduleEmail?.addEventListener("paste", event => {
+  const pasted = event.clipboardData?.getData("text");
+  if (pasted && /[\s,;]/.test(pasted)) {
+    event.preventDefault();
+    addEmailsFromText(pasted);
+    scheduleEmail.value = "";
+  }
+});
+
+function setScheduleForm(schedule = {}) {
+  if (schedule.url && pageUrlInput) {
+    pageUrlInput.value = schedule.url;
+  }
+
+  const rawSource = Array.isArray(schedule.emails) && schedule.emails.length
+    ? schedule.emails
+    : schedule.email;
+
+  if (rawSource) {
+    setRecipientChipsFromList(rawSource);
+  }
+
+  if (schedule.frequency && scheduleFrequency) {
+    scheduleFrequency.value = schedule.frequency;
+  }
+
+  if (schedule.dayOfWeek !== undefined && schedule.dayOfWeek !== null && scheduleDayOfWeek) {
+    scheduleDayOfWeek.value = String(schedule.dayOfWeek);
+  }
+
+  if (schedule.dayOfMonth !== undefined && schedule.dayOfMonth !== null && scheduleDayOfMonth) {
+    const clampedDay = Math.min(28, Math.max(1, Number(schedule.dayOfMonth) || 1));
+    scheduleDayOfMonth.value = String(clampedDay);
+  }
+
+  if (schedule.time && scheduleTime) {
+    scheduleTime.value = schedule.time;
+  }
+
+  if (schedule.timezone && scheduleTimezone) {
+    scheduleTimezone.value = schedule.timezone;
+  }
+
+  if (schedule.format && scheduleFormat) {
+    const normalized = normalizeReportFormatValue(schedule.format, "xlsx-tabs");
+    const optionExists = Array.from(scheduleFormat.options).some(
+      opt => opt.value === normalized
+    );
+    scheduleFormat.value = optionExists ? normalized : "xlsx-tabs";
+  }
+
+  updateScheduleFields();
+}
+
+async function loadSchedule() {
+  try {
+    const response = await fetch("/api/schedule");
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.error || "Unable to load saved schedule.");
+    }
+
+    const savedSchedule = data.schedule || data;
+
+    if (savedSchedule && typeof savedSchedule === "object") {
+      setScheduleForm(savedSchedule);
+    }
+
+    const enabled = Boolean(
+      data.enabled ?? (savedSchedule && savedSchedule.enabled)
+    );
+
+    setScheduleActiveState(enabled);
+    setScheduleStatus(
+      enabled,
+      enabled ? "Schedule active" : "Not scheduled"
+    );
+    setScheduledScanRunning(Boolean(data.running));
+
+    if (enabled && savedSchedule) {
+      showScheduleMessage(
+        `${formatScheduleSummary(savedSchedule)} Reports will be emailed after scheduled scans.`
+      );
+    }
+
+    await pollLatestScheduledScan();
+  } catch (error) {
+    setScheduleActiveState(false);
+    setScheduleStatus(false, "Not scheduled");
+    setScheduledScanRunning(false);
+
+    showScheduleMessage(
+      error.message || "Unable to load the saved schedule.",
+      true
+    );
+  }
+}
+
+function getSchedulePayload() {
+  const frequency = scheduleFrequency ? scheduleFrequency.value : "daily";
+  const validEmails = recipientChips
+    .filter(c => c.valid)
+    .map(c => c.address);
+
+  const payload = {
+    url: pageUrlInput ? pageUrlInput.value.trim() : "",
+    email: validEmails.join(", "),
+    emails: validEmails,
+    frequency,
+    time: scheduleTime ? scheduleTime.value : "09:00",
+    timezone: scheduleTimezone ? scheduleTimezone.value : "Asia/Kolkata",
+    format: normalizeReportFormatValue(
+      scheduleFormat ? scheduleFormat.value : "xlsx-tabs",
+      "xlsx-tabs"
+    )
+  };
+
+  if (frequency === "weekly" && scheduleDayOfWeek) {
+    payload.dayOfWeek = Number(scheduleDayOfWeek.value);
+  }
+
+  if (frequency === "monthly" && scheduleDayOfMonth) {
+    payload.dayOfMonth = Math.min(28, Math.max(1, Number(scheduleDayOfMonth.value) || 1));
+  }
+
+  return payload;
+}
+
+saveScheduleButton?.addEventListener("click", async () => {
+  if (scheduleEmail && scheduleEmail.value.trim()) {
+    addEmailsFromText(scheduleEmail.value);
+    scheduleEmail.value = "";
+  }
+
+  const invalidEmails = recipientChips
+    .filter(c => !c.valid)
+    .map(c => c.address);
+
+  const payload = getSchedulePayload();
+
+  if (!payload.url) {
+    showScheduleMessage(
+      "Please enter the Events page URL.",
+      true
+    );
+    pageUrlInput?.focus();
+    return;
+  }
+
+  if (invalidEmails.length > 0) {
+    showScheduleMessage(
+      `Invalid email address(es): ${invalidEmails.join(", ")}. Remove or fix the red chip(s).`,
+      true
+    );
+    scheduleEmail?.focus();
+    return;
+  }
+
+  if (payload.emails.length === 0) {
+    showScheduleMessage(
+      "Please enter at least one valid email address that should receive the report.",
+      true
+    );
+    scheduleEmail?.focus();
+    return;
+  }
+
+  if (!payload.time) {
+    showScheduleMessage(
+      "Please select the scan time.",
+      true
+    );
+    scheduleTime?.focus();
+    return;
+  }
+
+  saveScheduleButton.disabled = true;
+  saveScheduleButton.textContent = "Saving…";
+
+  showScheduleMessage("Verifying email domain(s) and saving your scan schedule…");
+
+  try {
+    const response = await fetch("/api/schedule", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(payload)
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(
+        data.error || "Unable to save the schedule."
+      );
+    }
+
+    const savedList = Array.isArray(data.schedule?.emails) && data.schedule.emails.length
+      ? data.schedule.emails
+      : payload.emails;
+    setRecipientChipsFromList(savedList);
+
+    setScheduleActiveState(true);
+    setScheduleStatus(true, "Schedule active");
+    setScheduledScanRunning(Boolean(data.running));
+
+    const activeSchedule = data.schedule || payload;
+    showScheduleMessage(
+      `${formatScheduleSummary(activeSchedule)} Report will be emailed to ${savedList.join(", ")}.`
+    );
+
+    await pollLatestScheduledScan();
+  } catch (error) {
+    showScheduleMessage(
+      error.message || "Unable to save the schedule.",
+      true
+    );
+  } finally {
+    saveScheduleButton.disabled = false;
+    saveScheduleButton.textContent = "Save Schedule";
+  }
+});
+
+disableScheduleButton?.addEventListener("click", async () => {
+  disableScheduleButton.disabled = true;
+  disableScheduleButton.textContent = "Disabling…";
+
+  showScheduleMessage("Disabling the saved schedule…");
+
+  try {
+    const response = await fetch("/api/schedule", {
+      method: "DELETE"
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(
+        data.error || "Unable to disable the schedule."
+      );
+    }
+
+    setScheduleActiveState(false);
+    setScheduleStatus(false, "Not scheduled");
+    setScheduledScanRunning(Boolean(data.running));
+    clearModernEmailStatusCard();
+
+    showScheduleMessage(
+      data.message || "The scheduled scan has been disabled."
+    );
+  } catch (error) {
+    showScheduleMessage(
+      error.message || "Unable to disable the schedule.",
+      true
+    );
+  } finally {
+    disableScheduleButton.disabled = false;
+    disableScheduleButton.textContent = "Disable Schedule";
+  }
+});
+
+scheduleFrequency?.addEventListener(
+  "change",
+  updateScheduleFields
+);
+
+/* Load saved schedule when the page opens */
+
+updateScheduleFields();
+loadSchedule();
+setInterval(pollLatestScheduledScan, 5000);

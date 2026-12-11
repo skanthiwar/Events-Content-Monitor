@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta
+    name="description"
+    content="Standard Process Events Content Monitor - Audit event listings, identify expired events and review content accuracy."
+  />
+  <title>Events Content Monitor | Standard Process</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="icon" type="image/gif" href="/assets/SP-Logo-Secondary.gif" />
+<link rel="shortcut icon" type="image/gif" href="/assets/SP-Logo-Secondary.gif" />
+</head>
+
+<body>
+  <main class="app-shell">
+
+    <!-- Application Header -->
+    <header class="topbar">
+      <div class="brand-mark">
+        <img
+          src="/assets/standard-process-logo.png"
+          alt="Standard Process logo"
+          class="brand-logo-img"
+        />
+      </div>
+
+      <div class="brand-content">
+        <p class="eyebrow">STANDARD PROCESS</p>
+        <h1>Events Content Monitor</h1>
+      </div>
+
+      <div class="header-meta">
+        <span class="header-indicator"></span>
+        <span>Audit Workspace</span>
+      </div>
+    </header>
+
+    <!-- Introduction -->
+    <section class="intro">
+      <div class="intro-content">
+        <div class="intro-label">
+          <span class="intro-label-dot"></span>
+          CONTENT QUALITY &amp; MONITORING
+        </div>
+
+        <h2>
+          Keep Every Event Listing
+          <span>Accurate and Up to Date.</span>
+        </h2>
+
+        <p class="intro-copy">
+          A centralized workspace for monitoring Standard Process event
+          listings. Automatically review events across categories and
+          locations, identify expired listings, verify upcoming sessions,
+          and flag information that requires attention.
+        </p>
+
+        <div class="intro-points">
+          <span>Automated Event Audits</span>
+          <span>Expired Event Detection</span>
+          <span>Content Verification</span>
+        </div>
+      </div>
+
+      <div class="intro-visual" aria-hidden="true">
+        <div class="intro-icon">
+          <span class="intro-icon-symbol">⌕</span>
+          <span class="intro-icon-circle"></span>
+        </div>
+        <span class="intro-visual-caption">EVENT CONTENT AUDIT</span>
+      </div>
+    </section>
+
+    <!-- Manual Audit -->
+    <section class="scan-panel" aria-labelledby="scanHeading">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow green">MANUAL AUDIT</p>
+          <h2 id="scanHeading">Run an Event Audit</h2>
+          <p class="muted">
+            Start a new audit to review published event listings and identify
+            content that needs attention.
+          </p>
+        </div>
+
+        <span class="section-icon" aria-hidden="true">↗</span>
+      </div>
+
+      <div class="scan-input-group">
+        <label for="pageUrl">Website page URL</label>
+
+        <div class="url-row">
+          <input
+            id="pageUrl"
+            type="url"
+            value="https://www.standardprocess.com/events"
+            placeholder="https://example.com/events"
+          />
+
+          <button id="scanButton" type="button">
+            Run Event Audit <span aria-hidden="true">→</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="scan-notice">
+        <span aria-hidden="true">ⓘ</span>
+        <p>
+          Read-only monitoring: The audit reviews published content without
+          modifying, removing or updating anything on the website.
+        </p>
+      </div>
+
+      <div id="scanMessage" class="scan-message" role="status"
+           aria-live="polite"></div>
+    </section>
+
+    <!-- Scheduled Audits -->
+    <section class="schedule-panel" aria-labelledby="scheduleHeading">
+
+      <div class="schedule-heading">
+        <div>
+          <p class="eyebrow green">AUTOMATED MONITORING</p>
+          <h2 id="scheduleHeading">Scheduled Audits</h2>
+          <p class="muted">
+            Set up recurring event audits and receive reports automatically
+            by email.
+          </p>
+        </div>
+
+        <span id="scheduleStatus" class="schedule-status">
+          Not scheduled
+        </span>
+      </div>
+
+      <div class="schedule-form">
+
+        <div class="schedule-field schedule-field-wide">
+          <label for="scheduleEmail">To</label>
+          <div
+            id="emailChipBox"
+            class="gmail-email-box"
+            role="group"
+            aria-label="Report recipient emails"
+          >
+            <div id="emailChips" class="gmail-email-chips"></div>
+            <input
+              id="scheduleEmail"
+              type="text"
+              class="gmail-email-input"
+              placeholder="Add recipients (press Enter or comma)"
+              autocomplete="off"
+            />
+          </div>
+          <p class="field-hint">
+            Type an email and press Enter, Tab, or comma to add a chip. Click × to remove.
+          </p>
+        </div>
+
+        <div class="schedule-field">
+          <label for="scheduleFrequency">Audit frequency</label>
+          <select id="scheduleFrequency">
+            <option value="daily">Daily</option>
+            <option value="weekly">Weekly</option>
+            <option value="monthly">Monthly</option>
+          </select>
+        </div>
+
+        <div class="schedule-field" id="scheduleDayOfWeekField">
+          <label for="scheduleDayOfWeek">Day of week</label>
+          <select id="scheduleDayOfWeek">
+            <option value="1">Monday</option>
+            <option value="2">Tuesday</option>
+            <option value="3">Wednesday</option>
+            <option value="4">Thursday</option>
+            <option value="5">Friday</option>
+            <option value="6">Saturday</option>
+            <option value="0">Sunday</option>
+          </select>
+        </div>
+
+        <div class="schedule-field" id="scheduleDayOfMonthField" hidden>
+          <label for="scheduleDayOfMonth">Day of month</label>
+          <select id="scheduleDayOfMonth">
+            <option value="1">1st</option>
+            <option value="2">2nd</option>
+            <option value="3">3rd</option>
+            <option value="4">4th</option>
+            <option value="5">5th</option>
+            <option value="6">6th</option>
+            <option value="7">7th</option>
+            <option value="8">8th</option>
+            <option value="9">9th</option>
+            <option value="10">10th</option>
+            <option value="11">11th</option>
+            <option value="12">12th</option>
+            <option value="13">13th</option>
+            <option value="14">14th</option>
+            <option value="15">15th</option>
+            <option value="16">16th</option>
+            <option value="17">17th</option>
+            <option value="18">18th</option>
+            <option value="19">19th</option>
+            <option value="20">20th</option>
+            <option value="21">21st</option>
+            <option value="22">22nd</option>
+            <option value="23">23rd</option>
+            <option value="24">24th</option>
+            <option value="25">25th</option>
+            <option value="26">26th</option>
+            <option value="27">27th</option>
+            <option value="28">28th</option>
+          </select>
+          <p class="field-hint">
+            Choose up to the 28th to cover every month.
+          </p>
+        </div>
+
+        <div class="schedule-field">
+          <label for="scheduleTime">Audit time</label>
+          <input
+            id="scheduleTime"
+            type="time"
+            value="09:00"
+          />
+        </div>
+
+        <div class="schedule-field">
+          <label for="scheduleTimezone">Timezone</label>
+          <select id="scheduleTimezone">
+            <option value="Asia/Kolkata" selected>
+              India Standard Time (IST)
+            </option>
+            <option value="America/Chicago">Central Time (CT)</option>
+            <option value="America/New_York">Eastern Time (ET)</option>
+            <option value="America/Denver">Mountain Time (MT)</option>
+            <option value="America/Los_Angeles">Pacific Time (PT)</option>
+            <option value="UTC">UTC</option>
+          </select>
+        </div>
+
+        <div class="schedule-field">
+          <label for="scheduleFormat">Report format</label>
+          <select id="scheduleFormat">
+            <option value="xlsx-tabs" selected>Excel - Split Tabs (.xlsx)</option>
+            <option value="xlsx-single">Excel - Single Sheet (.xlsx)</option>
+            <option value="csv">CSV (.csv)</option>
+          </select>
+        </div>
+
+      </div>
+
+      <div class="schedule-actions">
+        <button id="saveScheduleButton" type="button">
+          Save Schedule
+        </button>
+
+        <button
+          id="disableScheduleButton"
+          class="secondary-button"
+          type="button"
+        >
+          Disable Schedule
+        </button>
+      </div>
+
+      <div class="schedule-notice">
+        <span aria-hidden="true">ⓘ</span>
+        <p>
+          Scheduled audits run while the application server is active.
+          Split-tab Excel is selected as the default report format.
+        </p>
+      </div>
+
+      <div id="scheduleMessage" class="scan-message" role="status"
+           aria-live="polite"></div>
+    </section>
+
+    <!-- Audit Results -->
+    <section id="resultsSection" class="results-section" hidden>
+
+      <div class="results-heading">
+        <div>
+          <p class="eyebrow green">AUDIT REPORT</p>
+          <h2>Audit Overview</h2>
+          <p id="scanMeta" class="muted"></p>
+        </div>
+
+        <div class="export-controls">
+          <select id="exportFormat" aria-label="Select export format">
+            <option value="xlsx-tabs" selected>Excel - Split Tabs (Expired / Upcoming)</option>
+            <option value="xlsx-single">Excel - Single Sheet (.xlsx)</option>
+            <option value="csv">CSV (.csv)</option>
+          </select>
+
+          <button
+            id="exportButton"
+            class="secondary-button"
+            type="button"
+          >
+            Export Report <span aria-hidden="true">↓</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Audit Statistics -->
+      <div class="stats-grid">
+
+        <article class="stat-card">
+          <span>Events Scanned</span>
+          <strong id="totalCount">0</strong>
+        </article>
+
+        <article class="stat-card expired-stat">
+          <span>Expired Events</span>
+          <strong id="expiredCount">0</strong>
+        </article>
+
+        <article class="stat-card upcoming-stat">
+          <span>Upcoming Events</span>
+          <strong id="upcomingCount">0</strong>
+        </article>
+
+      </div>
+
+      <!-- Event Listing -->
+      <div class="filter-row">
+        <div>
+          <h3>Audited Events</h3>
+          <p class="muted">
+            Review event status, page location and audit details.
+          </p>
+        </div>
+
+        <select id="statusFilter" aria-label="Filter events">
+          <option value="all">All statuses</option>
+          <option value="expired">Expired</option>
+          <option value="upcoming">Upcoming</option>
+        </select>
+      </div>
+
+      <div id="eventList" class="event-list"></div>
+
+    </section>
+
+    <!-- Footer -->
+    <footer class="app-footer">
+      <div class="footer-brand">
+        <span class="footer-brand-mark">
+          <img
+            src="/assets/standard-process-logo.png"
+            alt="Standard Process logo"
+            class="brand-logo-img"
+          />
+        </span>
+        <span>Standard Process</span>
+      </div>
+
+      <p>Events Content Monitor · Internal Audit Workspace</p>
+
+      <span class="footer-readonly">READ-ONLY MONITORING</span>
+    </footer>
+
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <script src="/app.js"></script>
+
+</body>
+</html>
