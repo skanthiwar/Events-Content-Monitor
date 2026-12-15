@@ -9,6 +9,7 @@ const cron = require("node-cron");
 const nodemailer = require("nodemailer");
 const ExcelJS = require("exceljs");
 const Database = require("better-sqlite3");
+const { Pool } = require("pg");
 const { DateTime } = require("luxon");
 const chrono = require("chrono-node");
 
@@ -54,6 +55,70 @@ app.use("/assets", express.static(path.join(__dirname, "assets")));
 app.get("/favicon.ico", (req, res) => {
   res.redirect(302, "/assets/SP-Logo-Secondary.gif");
 });
+
+/* =========================================================
+   SUPABASE POSTGRES STATE STORAGE (monitor_state)
+========================================================= */
+
+const SUPABASE_DB_URL = process.env.SUPABASE_DB_URL || "";
+
+let pgPool = null;
+let supabaseSchemaReady = false;
+
+if (SUPABASE_DB_URL) {
+  pgPool = new Pool({
+    connectionString: SUPABASE_DB_URL,
+    max: IS_VERCEL ? 1 : 5,
+    idleTimeoutMillis: 10000,
+    connectionTimeoutMillis: 10000,
+    ssl: { rejectUnauthorized: false }
+  });
+}
+
+async function initSupabaseSchema() {
+  if (!pgPool || supabaseSchemaReady) return;
+  await pgPool.query(`
+    CREATE TABLE IF NOT EXISTS monitor_state (
+      state_key TEXT PRIMARY KEY,
+      payload JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+  supabaseSchemaReady = true;
+}
+
+async function saveMonitorState(stateKey, payload) {
+  if (!pgPool || !stateKey) return;
+  await initSupabaseSchema();
+  await pgPool.query(
+    `
+      INSERT INTO monitor_state (state_key, payload, updated_at)
+      VALUES ($1, $2::jsonb, NOW())
+      ON CONFLICT (state_key)
+      DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()
+    `,
+    [stateKey, JSON.stringify(payload)]
+  );
+}
+
+async function loadMonitorState(stateKey) {
+  if (!pgPool || !stateKey) return null;
+  await initSupabaseSchema();
+  const res = await pgPool.query(
+    `SELECT payload FROM monitor_state WHERE state_key = $1`,
+    [stateKey]
+  );
+  return res.rows[0]?.payload ?? null;
+}
+
+async function deleteMonitorState(stateKey) {
+  if (!pgPool || !stateKey) return;
+  await initSupabaseSchema();
+  await pgPool.query(
+    `DELETE FROM monitor_state WHERE state_key = $1`,
+    [stateKey]
+  );
+}
 
 /* =========================================================
    SQLITE DATABASE & SCREENSHOT CLEANUP (LOCAL / NON-VERCEL)
@@ -2074,6 +2139,10 @@ async function runScheduledScan() {
     schedule: savedSchedule
   };
 
+  await saveMonitorState("latest_scheduled_scan", latestScheduledScan).catch(err =>
+    console.error("Failed to save running scan state:", err.message)
+  );
+
   console.log(
     `Scheduled event scan started at ${startedAt} for ${savedSchedule.url} (${savedSchedule.frequency} at ${savedSchedule.time} ${savedSchedule.timezone}).`
   );
@@ -2098,6 +2167,10 @@ async function runScheduledScan() {
       schedule: savedSchedule
     };
 
+    await saveMonitorState("latest_scheduled_scan", latestScheduledScan).catch(err =>
+      console.error("Failed to save completed scan state:", err.message)
+    );
+
     console.log(
       `Scheduled scan completed. ${results.total} cards scanned. Report sent to ${recipients.join(", ")}.`
     );
@@ -2110,6 +2183,10 @@ async function runScheduledScan() {
       error: error.message,
       schedule: savedSchedule
     };
+
+    await saveMonitorState("latest_scheduled_scan", latestScheduledScan).catch(err =>
+      console.error("Failed to save failed scan state:", err.message)
+    );
 
     console.error(
       "Scheduled scan failed:",
@@ -2187,7 +2264,18 @@ function activateSchedule(settings) {
    GET CURRENT SCHEDULE & LATEST RUN
 ========================================================= */
 
-app.get("/api/schedule", (req, res) => {
+app.get("/api/schedule", async (req, res) => {
+  if (!savedSchedule && pgPool) {
+    try {
+      const stored = await loadMonitorState("saved_schedule");
+      if (stored) {
+        savedSchedule = stored;
+      }
+    } catch (err) {
+      console.error("Failed to load schedule from Supabase:", err.message);
+    }
+  }
+
   if (!savedSchedule) {
     return res.json({
       enabled: false,
@@ -2204,12 +2292,23 @@ app.get("/api/schedule", (req, res) => {
     running: scheduledScanRunning,
     schedule: savedSchedule,
     serverlessNote: IS_VERCEL
-      ? "Schedule saved in memory for the current Vercel instance; background cron timers do not run continuously on Vercel serverless."
+      ? "Schedule persisted in Supabase; background cron timers do not run continuously on Vercel serverless."
       : undefined
   });
 });
 
-app.get("/api/schedule/latest", (req, res) => {
+app.get("/api/schedule/latest", async (req, res) => {
+  if (!latestScheduledScan && pgPool) {
+    try {
+      const storedLatest = await loadMonitorState("latest_scheduled_scan");
+      if (storedLatest) {
+        latestScheduledScan = storedLatest;
+      }
+    } catch (err) {
+      console.error("Failed to load latest scan from Supabase:", err.message);
+    }
+  }
+
   res.json({
     running: scheduledScanRunning,
     latest: latestScheduledScan
@@ -2262,12 +2361,15 @@ app.post("/api/schedule", async (req, res) => {
 
     saveScheduleToFile(settings);
     activateSchedule(settings);
+    await saveMonitorState("saved_schedule", settings).catch(err =>
+      console.error("Failed to persist schedule to Supabase:", err.message)
+    );
 
     const smtpWarning = !hasSmtpConfig()
       ? " Note: SMTP settings are missing, so scheduled emails will not send until configured."
       : "";
     const vercelNote = IS_VERCEL
-      ? " Note: On Vercel serverless, background cron jobs do not run continuously when functions are idle."
+      ? " Note: Schedule saved to Supabase; background cron timers do not run continuously on Vercel serverless."
       : "";
 
     return res.json({
@@ -2287,7 +2389,7 @@ app.post("/api/schedule", async (req, res) => {
    DISABLE SCHEDULE
 ========================================================= */
 
-app.delete("/api/schedule", (req, res) => {
+app.delete("/api/schedule", async (req, res) => {
   if (scheduledTask) {
     scheduledTask.stop();
     scheduledTask = null;
@@ -2298,6 +2400,10 @@ app.delete("/api/schedule", (req, res) => {
   if (!IS_VERCEL && fs.existsSync(SCHEDULE_FILE)) {
     fs.unlinkSync(SCHEDULE_FILE);
   }
+
+  await deleteMonitorState("saved_schedule").catch(err =>
+    console.error("Failed to delete schedule from Supabase:", err.message)
+  );
 
   return res.json({
     success: true,
@@ -2422,6 +2528,10 @@ function shutdown() {
   if (screenshotCleanupTask) {
     screenshotCleanupTask.stop();
     screenshotCleanupTask = null;
+  }
+
+  if (pgPool) {
+    pgPool.end().catch(() => {});
   }
 
   if (!server) {
