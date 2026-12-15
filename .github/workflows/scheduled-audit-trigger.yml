@@ -1,0 +1,56 @@
+# Free replacement for an always-on cron server.
+#
+# Every 15 minutes this asks the Vercel app "is a scheduled audit due?".
+# The app reads the saved schedule from Supabase and only runs the scan
+# (and emails the report) when the scheduled time has arrived. It never
+# runs the same scheduled time twice, so extra pings are harmless.
+#
+# Required repository secrets (Settings > Secrets and variables > Actions):
+#   APP_URL      e.g. https://your-project.vercel.app   (no trailing slash)
+#   CRON_SECRET  the same value as the CRON_SECRET environment variable in Vercel
+
+name: Scheduled audit trigger
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Run the saved schedule now, even if it is not due"
+        type: boolean
+        default: false
+
+concurrency:
+  group: scheduled-audit-trigger
+  cancel-in-progress: false
+
+jobs:
+  trigger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Ask the app to run the scheduled audit if it is due
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          FORCE: ${{ github.event.inputs.force == 'true' && '1' || '0' }}
+        run: |
+          if [ -z "$APP_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "::error::Add the APP_URL and CRON_SECRET repository secrets."
+            exit 1
+          fi
+
+          status=$(curl -sS -o response.json -w "%{http_code}" \
+            --max-time 330 \
+            -H "Authorization: Bearer $CRON_SECRET" \
+            "${APP_URL%/}/api/cron/scheduled-scan?force=$FORCE")
+
+          echo "HTTP $status"
+          cat response.json
+          echo
+
+          if [ "$status" -ge 400 ]; then
+            echo "::error::Scheduled audit trigger failed (HTTP $status)."
+            exit 1
+          fi

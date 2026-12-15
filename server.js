@@ -83,8 +83,43 @@ async function initSupabaseSchema() {
       payload JSONB NOT NULL,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    CREATE TABLE IF NOT EXISTS event_screenshots (
+      event_id TEXT PRIMARY KEY,
+      event_title TEXT,
+      source_url TEXT,
+      screenshot BYTEA NOT NULL,
+      mime_type TEXT NOT NULL DEFAULT 'image/png',
+      captured_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_event_screenshots_captured_at
+    ON event_screenshots(captured_at);
   `);
   supabaseSchemaReady = true;
+}
+
+/**
+ * Atomically claims a scheduled run so that two overlapping cron pings
+ * can never start the same scheduled scan twice.
+ * Returns true only for the caller that won the claim.
+ */
+async function claimScheduledOccurrence(occurrenceIso) {
+  if (!pgPool) return true;
+  await initSupabaseSchema();
+  const result = await pgPool.query(
+    `
+      INSERT INTO monitor_state (state_key, payload, updated_at)
+      VALUES ('scheduled_scan_claim', $1::jsonb, NOW())
+      ON CONFLICT (state_key)
+      DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()
+      WHERE monitor_state.payload->>'occurrence'
+        IS DISTINCT FROM EXCLUDED.payload->>'occurrence'
+      RETURNING state_key
+    `,
+    [JSON.stringify({ occurrence: occurrenceIso, claimedAt: new Date().toISOString() })]
+  );
+  return result.rowCount > 0;
 }
 
 async function saveMonitorState(stateKey, payload) {
@@ -216,8 +251,28 @@ function cleanupScreenshotFolder(cutoffMs) {
   return deletedFiles;
 }
 
-function cleanupOldScreenshots() {
-  if (IS_VERCEL) return;
+// On Vercel the filesystem is temporary, so screenshots live in Supabase.
+const USE_PG_SCREENSHOTS = IS_VERCEL;
+
+async function cleanupOldScreenshots() {
+  if (USE_PG_SCREENSHOTS) {
+    if (!pgPool) return;
+    try {
+      await initSupabaseSchema();
+      const result = await pgPool.query(
+        `DELETE FROM event_screenshots WHERE captured_at < NOW() - make_interval(days => $1)`,
+        [SCREENSHOT_RETENTION_DAYS]
+      );
+      if (result.rowCount > 0) {
+        console.log(
+          `Screenshot cleanup (${SCREENSHOT_RETENTION_DAYS}d retention): removed ${result.rowCount} Supabase row(s).`
+        );
+      }
+    } catch (error) {
+      console.error("Supabase screenshot cleanup failed:", error.message);
+    }
+    return;
+  }
 
   try {
     const modifier = `-${SCREENSHOT_RETENTION_DAYS} days`;
@@ -255,14 +310,39 @@ function createEventId(event) {
     .digest("hex");
 }
 
-function saveScreenshotToDatabase(event, screenshotBuffer) {
+async function saveScreenshotToDatabase(event, screenshotBuffer) {
   if (!event.eventId || !Buffer.isBuffer(screenshotBuffer)) {
     throw new Error("Invalid screenshot data.");
   }
 
   const capturedAt = new Date().toISOString();
 
-  if (saveScreenshotStatement) {
+  if (USE_PG_SCREENSHOTS) {
+    if (!pgPool) {
+      throw new Error("SUPABASE_DB_URL is not configured, so screenshots cannot be stored on Vercel.");
+    }
+    await initSupabaseSchema();
+    await pgPool.query(
+      `
+        INSERT INTO event_screenshots
+          (event_id, event_title, source_url, screenshot, mime_type, captured_at)
+        VALUES ($1, $2, $3, $4, 'image/png', $5)
+        ON CONFLICT (event_id) DO UPDATE SET
+          event_title = EXCLUDED.event_title,
+          source_url = EXCLUDED.source_url,
+          screenshot = EXCLUDED.screenshot,
+          mime_type = EXCLUDED.mime_type,
+          captured_at = EXCLUDED.captured_at
+      `,
+      [
+        event.eventId,
+        event.title || "Untitled event",
+        event.sourceUrl || "",
+        screenshotBuffer,
+        capturedAt
+      ]
+    );
+  } else if (saveScreenshotStatement) {
     saveScreenshotStatement.run({
       eventId: event.eventId,
       eventTitle: event.title || "Untitled event",
@@ -282,16 +362,61 @@ function saveScreenshotToDatabase(event, screenshotBuffer) {
   return { screenshotUrl, capturedAt };
 }
 
-function getScreenshotFromDatabase(eventId) {
+async function getScreenshotFromDatabase(eventId) {
+  if (USE_PG_SCREENSHOTS) {
+    if (!pgPool) return null;
+    await initSupabaseSchema();
+    const result = await pgPool.query(
+      `SELECT screenshot, mime_type, event_title, captured_at
+       FROM event_screenshots WHERE event_id = $1`,
+      [eventId]
+    );
+    const row = result.rows[0];
+    if (!row) return null;
+    return {
+      ...row,
+      captured_at: new Date(row.captured_at).toISOString()
+    };
+  }
+
   if (!getScreenshotStatement) return null;
   return getScreenshotStatement.get(eventId);
+}
+
+/**
+ * Returns a Map of eventId -> captured_at for screenshots that already exist.
+ * Used so that expired cards keep their earlier screenshot if a new capture fails.
+ */
+async function findExistingScreenshots(eventIds) {
+  const found = new Map();
+  if (!eventIds.length) return found;
+
+  if (USE_PG_SCREENSHOTS) {
+    if (!pgPool) return found;
+    await initSupabaseSchema();
+    const result = await pgPool.query(
+      `SELECT event_id, captured_at FROM event_screenshots WHERE event_id = ANY($1::text[])`,
+      [eventIds]
+    );
+    for (const row of result.rows) {
+      found.set(row.event_id, new Date(row.captured_at).toISOString());
+    }
+    return found;
+  }
+
+  if (!getScreenshotStatement) return found;
+  for (const eventId of eventIds) {
+    const existing = getScreenshotStatement.get(eventId);
+    if (existing) found.set(eventId, existing.captured_at);
+  }
+  return found;
 }
 
 /* =========================================================
    SCREENSHOT API
 ========================================================= */
 
-app.get("/api/screenshots/:eventId", (req, res) => {
+app.get("/api/screenshots/:eventId", async (req, res) => {
   const eventId = String(req.params.eventId || "").trim();
 
   if (!/^[a-f0-9]{64}$/i.test(eventId)) {
@@ -301,7 +426,7 @@ app.get("/api/screenshots/:eventId", (req, res) => {
   }
 
   try {
-    const screenshot = getScreenshotFromDatabase(eventId.toLowerCase());
+    const screenshot = await getScreenshotFromDatabase(eventId.toLowerCase());
 
     if (!screenshot) {
       return res.status(404).json({
@@ -355,14 +480,27 @@ const TIME_ZONES = {
    EVENT DATE PARSING
 ========================================================= */
 
-function parseEventEnd(dateText) {
-  if (!dateText) {
+// Splits multi-day ranges such as
+// "Saturday, February 20, 2027 8:30 AM - 5:30PM to Sunday, February 21, 2027 8:30AM - 12:30 PM"
+// so the event end is taken from the LAST day.
+const MULTI_DAY_SPLIT_REGEX =
+  /\s+(?:to|through|thru|-|–|—)\s+(?=(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day\b|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}\b))/i;
+
+function parseEventEnd(rawDateText) {
+  if (!rawDateText) {
     return {
       status: "parsed",
       reason: "Date is missing (defaulted to upcoming)",
       endIso: null
     };
   }
+
+  const segments = String(rawDateText).split(MULTI_DAY_SPLIT_REGEX);
+  const lastSegment = segments[segments.length - 1].trim();
+  // A time zone written once at the very end applies to the whole range.
+  const dateText = segments.length > 1 && !/\b(CT|CST|CDT|ET|EST|EDT|MT|MST|MDT|PT|PST|PDT)\b/i.test(lastSegment)
+    ? `${lastSegment} ${(String(rawDateText).match(/\b(CT|CST|CDT|ET|EST|EDT|MT|MST|MDT|PT|PST|PDT)\b/i) || [""])[0]}`.trim()
+    : lastSegment;
 
   const zoneMatch = dateText.match(
     /\b(CT|CST|CDT|ET|EST|EDT|MT|MST|MDT|PT|PST|PDT)\b/i
@@ -378,8 +516,9 @@ function parseEventEnd(dateText) {
     /(\d{1,2}:\d{2}\s*[AP]M)\s*(?:-|–|to)\s*(\d{1,2}:\d{2}\s*[AP]M)/i
   );
 
+  // Normalise "5:30PM" / "5:30  pm" to "5:30 PM" so Luxon's "h:mm a" accepts it.
   const endTime = rangeMatch
-    ? rangeMatch[2].replace(/\s+/g, " ").trim().toUpperCase()
+    ? rangeMatch[2].replace(/\s*([AP]M)$/i, " $1").trim().toUpperCase()
     : null;
 
   let datePart = dateText
@@ -489,28 +628,42 @@ async function checkSingleRegistrationLink(rawUrl) {
     };
   }
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 5000);
+  const requestOnce = async method => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), LINK_CHECK_TIMEOUT_MS);
+    try {
+      const response = await fetch(parsed.href, {
+        method,
+        redirect: "follow",
+        signal: controller.signal,
+        headers: LINK_CHECK_HEADERS
+      });
+      // We only need the status code; release the connection straight away.
+      await response.body?.cancel().catch(() => {});
+      return response.status;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
 
   try {
-    let response = await fetch(parsed.href, {
-      method: "HEAD",
-      redirect: "follow",
-      signal: controller.signal
-    });
+    let status = await requestOnce("HEAD");
 
-    if (response.status === 405 || response.status === 403) {
-      response = await fetch(parsed.href, {
-        method: "GET",
-        redirect: "follow",
-        signal: controller.signal
-      });
+    // Many registration platforms (GoToWebinar, Cvent, ...) reject HEAD or
+    // rate-limit it. Confirm with a normal GET before reporting a problem.
+    if (status >= 400) {
+      status = await requestOnce("GET");
     }
 
-    if (response.status >= 400) {
+    if ([429, 503].includes(status)) {
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      status = await requestOnce("GET");
+    }
+
+    if (status >= 400) {
       return {
         ok: false,
-        finding: `Registration link returned HTTP ${response.status}: ${parsed.href}`
+        finding: `Registration link returned HTTP ${status}: ${parsed.href}`
       };
     }
 
@@ -519,45 +672,72 @@ async function checkSingleRegistrationLink(rawUrl) {
     const reason =
       error?.name === "AbortError"
         ? "request timed out"
-        : (error?.message || "unreachable");
+        : (error?.cause?.code || error?.message || "unreachable");
 
     return {
       ok: false,
       finding: `Registration link unreachable (${reason}): ${parsed.href}`
     };
-  } finally {
-    clearTimeout(timeoutId);
   }
 }
 
-async function attachRegistrationLinkChecks(events, concurrency = 5) {
-  const queue = [...events];
+const LINK_CHECK_TIMEOUT_MS = 8000;
+const LINK_CHECK_HEADERS = {
+  "User-Agent":
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+  "Accept-Language": "en-US,en;q=0.9"
+};
+
+/**
+ * Checks every DISTINCT registration URL once (the events page reuses the
+ * same few links on hundreds of cards) and copies the result onto each card.
+ * Links still unchecked when `deadline` (epoch ms) passes are marked as
+ * "not checked" instead of making the whole scan time out.
+ */
+async function attachRegistrationLinkChecks(events, { concurrency = 8, deadline = Infinity } = {}) {
+  const resultsByUrl = new Map();
+  const queue = [...new Set(events.map(event => String(event.registrationUrl || "").trim()))];
+
   const workers = Array.from(
     { length: Math.min(concurrency, queue.length) },
     async () => {
       while (queue.length > 0) {
-        const event = queue.shift();
-        if (!event) continue;
-
-        const check = await checkSingleRegistrationLink(event.registrationUrl);
-        event.registrationLinkValid = check.ok;
-
-        if (!check.ok && check.finding) {
-          if (!Array.isArray(event.findings)) {
-            event.findings = [];
-          }
-          if (!event.findings.includes(check.finding)) {
-            event.findings.push(check.finding);
-          }
-          event.statusReason = event.statusReason
-            ? `${event.statusReason}; ${check.finding}`
-            : check.finding;
+        const url = queue.shift();
+        if (Date.now() > deadline) {
+          resultsByUrl.set(url, {
+            ok: null,
+            finding: `Registration link not checked (scan time limit reached): ${url}`
+          });
+          continue;
         }
+        resultsByUrl.set(url, await checkSingleRegistrationLink(url));
       }
     }
   );
 
   await Promise.all(workers);
+
+  for (const event of events) {
+    const check = resultsByUrl.get(String(event.registrationUrl || "").trim());
+    if (!check) continue;
+
+    event.registrationLinkValid = check.ok;
+
+    if (check.ok !== true && check.finding) {
+      if (!Array.isArray(event.findings)) {
+        event.findings = [];
+      }
+      if (!event.findings.includes(check.finding)) {
+        event.findings.push(check.finding);
+      }
+      event.statusReason = event.statusReason
+        ? `${event.statusReason}; ${check.finding}`
+        : check.finding;
+    }
+  }
+
+  return { uniqueLinks: resultsByUrl.size };
 }
 
 /* =========================================================
@@ -815,250 +995,6 @@ async function extractCards(page, pageUrl) {
 }
 
 /* =========================================================
-   LIGHTWEIGHT VERCEL HTML SCANNER
-========================================================= */
-
-function decodeHtmlEntities(text = "") {
-  return String(text)
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&#x27;/gi, "'");
-}
-
-function stripHtmlToText(htmlFragment = "") {
-  return decodeHtmlEntities(
-    String(htmlFragment)
-      .replace(/<script[\s\S]*?<\/script>/gi, " ")
-      .replace(/<style[\s\S]*?<\/style>/gi, " ")
-      .replace(/<[^>]+>/g, " ")
-  )
-    .replace(/\u00a0/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function extractNestedByClass(blockHtml, classPattern) {
-  const openRegex = new RegExp(
-    `<([a-z0-9:-]+)\\b[^>]*class=["'][^"']*\\b(?:${classPattern})\\b[^"']*["'][^>]*>`,
-    "i"
-  );
-  const openMatch = openRegex.exec(blockHtml);
-  if (!openMatch) return "";
-
-  const tagName = openMatch[1].toLowerCase();
-  const startPos = openMatch.index + openMatch[0].length;
-  const tagTokenRegex = new RegExp(`<(\\/?)${tagName}\\b[^>]*>`, "gi");
-  tagTokenRegex.lastIndex = startPos;
-
-  let depth = 1;
-  let endPos = blockHtml.length;
-  let token;
-
-  while ((token = tagTokenRegex.exec(blockHtml)) !== null) {
-    if (token[1] === "/") {
-      depth--;
-      if (depth === 0) {
-        endPos = token.index;
-        break;
-      }
-    } else if (!token[0].endsWith("/>")) {
-      depth++;
-    }
-  }
-
-  return stripHtmlToText(blockHtml.slice(startPos, endPos));
-}
-
-function extractCardsFromHtml(html, pageUrl) {
-  const sourceHtml = String(html || "");
-  const cardStarts = [];
-  const startRegex =
-    /<([a-z0-9:-]+)\b[^>]*class=["'][^"']*\b(?:event-card|event_card|event-item|events-card)\b[^"']*["'][^>]*>/gi;
-  let match;
-
-  while ((match = startRegex.exec(sourceHtml)) !== null) {
-    cardStarts.push({
-      tagName: match[1].toLowerCase(),
-      startIndex: match.index,
-      openEndIndex: startRegex.lastIndex
-    });
-  }
-
-  return cardStarts.map((cardInfo, idx) => {
-    const nextStart = cardStarts[idx + 1]?.startIndex ?? sourceHtml.length;
-    const blockHtml = sourceHtml.slice(cardInfo.openEndIndex, nextStart);
-    const prefixHtml = sourceHtml.slice(
-      Math.max(0, cardInfo.startIndex - 2500),
-      cardInfo.startIndex
-    );
-
-    const headingMatch = blockHtml.match(
-      /<h[1-5][^>]*>([\s\S]*?)<\/h[1-5]>/i
-    );
-    const titleClassMatch = !headingMatch
-      ? extractNestedByClass(blockHtml, "event-title|card-title|title")
-      : "";
-
-    const title =
-      stripHtmlToText(headingMatch?.[1] || "") ||
-      titleClassMatch ||
-      "Untitled event";
-
-    let date = extractNestedByClass(
-      blockHtml,
-      "event-card__date|event-date|event_date|date"
-    );
-
-    if (!date) {
-      const timeMatch = blockHtml.match(/<time[^>]*>([\s\S]*?)<\/time>/i);
-      if (timeMatch?.[1]) {
-        date = stripHtmlToText(timeMatch[1]);
-      } else {
-        const plainText = stripHtmlToText(blockHtml);
-        const dateGuess = plainText.match(
-          /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+\d{4}(?:\s+(?:at\s+)?\d{1,2}:\d{2}\s*[AP]M(?:\s*(?:-|–|to)\s*\d{1,2}:\d{2}\s*[AP]M)?(?:\s*(?:CT|CST|CDT|ET|EST|EDT|MT|MST|MDT|PT|PST|PDT))?)?/i
-        );
-        if (dateGuess?.[0]) {
-          date = dateGuess[0].trim();
-        }
-      }
-    }
-
-    const credit =
-      extractNestedByClass(
-        blockHtml,
-        "event-card__credits|event-credits|ce-credits|credit-text|credits"
-      ) || "Not available";
-
-    const venue =
-      extractNestedByClass(
-        blockHtml,
-        "event-card__venue|event-venue|event-location|venue|location"
-      ) || "Not available";
-
-    const description =
-      extractNestedByClass(
-        blockHtml,
-        "event-card__description|event-description|event-summary|card-text"
-      ) || "Not available";
-
-    const categoryMatch = prefixHtml.match(
-      /<[^>]*class=["'][^"']*(?:category-title|event-category-title)[^"']*["'][^>]*>([\s\S]*?)<\/[^>]+>/i
-    );
-    const category = categoryMatch ? stripHtmlToText(categoryMatch[1]) : "";
-
-    const hrefMatch = blockHtml.match(/<a\b[^>]*href=["']([^"']+)["'][^>]*>/i);
-    const imgMatch = blockHtml.match(/<img\b[^>]*src=["']([^"']+)["'][^>]*>/i);
-
-    let registrationUrl = "";
-    if (hrefMatch?.[1]) {
-      try {
-        registrationUrl = new URL(decodeHtmlEntities(hrefMatch[1]), pageUrl).href;
-      } catch {
-        registrationUrl = decodeHtmlEntities(hrefMatch[1]);
-      }
-    }
-
-    let imageUrl = "";
-    if (imgMatch?.[1]) {
-      try {
-        imageUrl = new URL(decodeHtmlEntities(imgMatch[1]), pageUrl).href;
-      } catch {
-        imageUrl = decodeHtmlEntities(imgMatch[1]);
-      }
-    }
-
-    const pageLocation = [category].filter(Boolean).join(" / ");
-
-    return {
-      index: idx + 1,
-      title,
-      date,
-      credit,
-      venue,
-      description,
-      tab: "",
-      category,
-      accordion: "",
-      pageLocation,
-      location: pageLocation,
-      registrationUrl,
-      imageUrl,
-      sourceUrl: pageUrl
-    };
-  });
-}
-
-async function scanPageOnVercel(pageUrl) {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 15000);
-
-  try {
-    const response = await fetch(pageUrl, {
-      redirect: "follow",
-      signal: controller.signal,
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-      }
-    });
-
-    if (!response.ok) {
-      throw new Error(`Target page returned HTTP ${response.status}`);
-    }
-
-    const html = await response.text();
-    const events = extractCardsFromHtml(html, pageUrl);
-    const now = new Date();
-
-    const results = events.map(event => {
-      const parsed = parseEventEnd(event.date);
-      const isExpired = parsed.endIso
-        ? new Date(parsed.endIso) < now
-        : false;
-      const status = isExpired ? "expired" : "upcoming";
-      const reason =
-        parsed.reason ||
-        (isExpired ? "Event end time has passed" : "Event has not ended yet");
-
-      return {
-        ...event,
-        eventId: createEventId(event),
-        status,
-        statusReason: reason,
-        findings: reason ? [reason] : [],
-        eventEndUtc: parsed.endIso,
-        screenshotAvailable: false,
-        screenshotUrl: null,
-        screenshotError: "Screenshots are not stored in Vercel serverless mode."
-      };
-    });
-
-    await attachRegistrationLinkChecks(results);
-
-    return {
-      pageUrl,
-      scannedAt: now.toISOString(),
-      total: results.length,
-      expired: results.filter(x => x.status === "expired").length,
-      upcoming: results.filter(x => x.status === "upcoming").length,
-      events: results
-    };
-  } catch (error) {
-    if (error?.name === "AbortError") {
-      throw new Error("Fetching the target page timed out on Vercel.");
-    }
-    throw error;
-  } finally {
-    clearTimeout(timeoutId);
-  }
-}
-
-/* =========================================================
    URL VALIDATION
 ========================================================= */
 
@@ -1096,18 +1032,23 @@ function validatePageUrl(pageUrl) {
 }
 
 /* =========================================================
-   SCREENSHOT CAPTURE AND DATABASE STORAGE (LOCAL / NON-VERCEL)
+   SCREENSHOT CAPTURE (SQLITE LOCALLY, SUPABASE ON VERCEL)
 ========================================================= */
 
-async function captureExpiredCardScreenshots(page, events) {
-  if (IS_VERCEL) return;
-
+async function captureExpiredCardScreenshots(page, events, deadline = Infinity) {
   const totalCards = await page.locator(".event-card").count().catch(() => 0);
 
   for (const event of events) {
     if (event.status !== "expired") continue;
 
     event.eventId = createEventId(event);
+
+    if (Date.now() > deadline) {
+      event.screenshotError = "Screenshot skipped (scan time limit reached)";
+      event.screenshotAvailable = false;
+      event.screenshotUrl = null;
+      continue;
+    }
 
     try {
       if (event.index < 1 || event.index > totalCards) {
@@ -1170,7 +1111,7 @@ async function captureExpiredCardScreenshots(page, events) {
         throw new Error("Screenshot capture returned an empty image");
       }
 
-      saveScreenshotToDatabase(event, screenshotBuffer);
+      await saveScreenshotToDatabase(event, screenshotBuffer);
 
       console.log(
         `Screenshot saved in database: ${event.title} (${event.eventId})`
@@ -1189,63 +1130,177 @@ async function captureExpiredCardScreenshots(page, events) {
 }
 
 /* =========================================================
-   MAIN PAGE SCAN
+   BROWSER LAUNCH (LOCAL PLAYWRIGHT OR VERCEL HEADLESS CHROMIUM)
 ========================================================= */
 
-async function scanPage(pageUrl) {
+const BROWSER_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+async function launchBrowser() {
   if (IS_VERCEL) {
-    return scanPageOnVercel(pageUrl);
-  }
+    // The events site sits behind a JavaScript bot challenge, so a plain
+    // fetch() only ever receives the challenge page. A real (headless)
+    // browser runs the challenge exactly like the local Playwright scan does.
+    let playwrightCore;
+    let sparticuz;
 
-  let browser;
-
-  try {
-    if (!localPlaywright?.chromium) {
-      throw new Error("Local playwright package is not loaded.");
+    try {
+      playwrightCore = require("playwright-core");
+      const chromiumModule = await import("@sparticuz/chromium");
+      sparticuz = chromiumModule.default || chromiumModule;
+    } catch (error) {
+      throw new Error(
+        `Headless Chromium could not be loaded on Vercel (${error.message}). Check that playwright-core and @sparticuz/chromium are installed.`
+      );
     }
 
-    browser = await localPlaywright.chromium.launch({
-      headless: true,
-      args: [
-        "--disable-blink-features=AutomationControlled",
-        "--no-sandbox"
-      ]
+    // No WebGL needed for reading cards; saves memory and start-up time.
+    sparticuz.setGraphicsMode = false;
+
+    return playwrightCore.chromium.launch({
+      executablePath: await sparticuz.executablePath(),
+      args: [...sparticuz.args, "--disable-blink-features=AutomationControlled"],
+      headless: true
     });
+  }
+
+  if (!localPlaywright?.chromium) {
+    throw new Error("Local playwright package is not loaded.");
+  }
+
+  return localPlaywright.chromium.launch({
+    headless: true,
+    args: [
+      "--disable-blink-features=AutomationControlled",
+      "--no-sandbox"
+    ]
+  });
+}
+
+/* =========================================================
+   MAIN PAGE SCAN (SAME CODE PATH LOCALLY AND ON VERCEL)
+========================================================= */
+
+// Vercel Hobby functions stop at 300s. Keep a safety margin for building
+// the report and sending the email after a scheduled scan.
+const SCAN_TIME_BUDGET_MS = Number(
+  process.env.SCAN_TIME_BUDGET_MS || (IS_VERCEL ? 230000 : 600000)
+);
+const PAGE_LOAD_TIMEOUT_MS = IS_VERCEL ? 75000 : 60000;
+const CARD_STABLE_MS = 4000;
+
+/**
+ * Waits until the event cards are present AND the page has settled.
+ *
+ * The events site runs a bot challenge and then reloads itself once more
+ * (".../events?_rand=..."). During that reload the cards briefly disappear
+ * (measured: present at ~14s, gone ~15–26s, back at ~27s). Counting at the
+ * wrong moment returns 0 cards, so require the count to stay unchanged,
+ * with no main-frame navigation, for CARD_STABLE_MS.
+ */
+async function waitForStableCards(page, timeoutMs) {
+  const end = Date.now() + timeoutMs;
+  let lastNavigationAt = Date.now();
+  const onNavigation = frame => {
+    if (frame === page.mainFrame()) lastNavigationAt = Date.now();
+  };
+
+  page.on("framenavigated", onNavigation);
+
+  try {
+    let lastCount = -1;
+    let countStableSince = Date.now();
+
+    while (Date.now() < end) {
+      const count = await page.locator(".event-card").count().catch(() => 0);
+
+      if (count !== lastCount) {
+        lastCount = count;
+        countStableSince = Date.now();
+      }
+
+      const settled =
+        Date.now() - countStableSince >= CARD_STABLE_MS &&
+        Date.now() - lastNavigationAt >= CARD_STABLE_MS;
+
+      if (count > 0 && settled) {
+        return count;
+      }
+
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+
+    return Math.max(lastCount, 0);
+  } finally {
+    page.off("framenavigated", onNavigation);
+  }
+}
+
+async function scanPage(pageUrl) {
+  const scanStartedAt = Date.now();
+  const deadline = scanStartedAt + SCAN_TIME_BUDGET_MS;
+  const timings = {};
+  let lap = Date.now();
+  const markTiming = label => {
+    timings[label] = Date.now() - lap;
+    lap = Date.now();
+  };
+
+  let browser;
+  let results;
+  let interactionsUsed = false;
+
+  try {
+    browser = await launchBrowser();
+    markTiming("browserLaunchMs");
 
     const context = await browser.newContext({
       viewport: {
         width: 1280,
         height: 800
       },
-      userAgent:
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      userAgent: BROWSER_USER_AGENT,
       locale: "en-US"
     });
 
     const page = await context.newPage();
-    page.setDefaultTimeout(12000);
-    page.setDefaultNavigationTimeout(20000);
+    page.setDefaultTimeout(15000);
+    page.setDefaultNavigationTimeout(PAGE_LOAD_TIMEOUT_MS);
 
     await page.goto(pageUrl, {
       waitUntil: "domcontentloaded",
-      timeout: 20000
+      timeout: PAGE_LOAD_TIMEOUT_MS
     });
 
-    await page
-      .waitForSelector(".event-card", { timeout: 8000 })
-      .catch(() => {});
+    let cardCount = await waitForStableCards(page, PAGE_LOAD_TIMEOUT_MS);
+    markTiming("pageLoadMs");
 
-    await page.waitForTimeout(500);
+    // All event cards are already in the DOM on the Standard Process page
+    // (verified: clicking tabs/accordions changed none of the 518 cards and
+    // cost ~17s). Only interact with the page if no cards were found.
+    if (cardCount === 0) {
+      interactionsUsed = true;
+      await clickVisibleTabCandidates(page);
+      await expandAccordions(page);
+      await page.waitForTimeout(300);
+      cardCount = await page.locator(".event-card").count().catch(() => 0);
+      markTiming("interactionsMs");
+    }
 
-    await clickVisibleTabCandidates(page);
-    await expandAccordions(page);
-
-    await page.waitForTimeout(300);
+    if (cardCount === 0) {
+      const html = await page.content().catch(() => "");
+      if (/slowAES|aes\.min\.js/i.test(html) || html.length < 5000) {
+        throw new Error(
+          "The website's bot protection did not let the scanner through (only the challenge page was received). Try again, or ask the web team to allow this scanner."
+        );
+      }
+    }
 
     const events = await extractCards(page, pageUrl);
+    markTiming("extractMs");
     const now = new Date();
 
-    const results = events.map(event => {
+    results = events.map(event => {
       const parsed = parseEventEnd(event.date);
 
       const isExpired = parsed.endIso
@@ -1259,7 +1314,7 @@ async function scanPage(pageUrl) {
           : "Event has not ended yet"
       );
 
-      return {
+      const result = {
         ...event,
         status,
         statusReason: reason,
@@ -1269,45 +1324,63 @@ async function scanPage(pageUrl) {
         screenshotUrl: null,
         screenshotError: null
       };
+      result.eventId = createEventId(result);
+      return result;
     });
 
-    await attachRegistrationLinkChecks(results);
-    cleanupOldScreenshots();
-    await captureExpiredCardScreenshots(page, results);
-
-    for (const event of results) {
-      if (event.status === "expired") {
-        if (!event.eventId) {
-          event.eventId = createEventId(event);
-        }
-
-        if (!event.screenshotAvailable) {
-          const existing = getScreenshotFromDatabase(event.eventId);
-
-          if (existing) {
-            event.screenshotUrl =
-              `/api/screenshots/${encodeURIComponent(event.eventId)}`;
-
-            event.screenshotAvailable = true;
-            event.screenshotCapturedAt = existing.captured_at;
-          }
-        }
-      }
-    }
-
-    return {
-      pageUrl,
-      scannedAt: now.toISOString(),
-      total: results.length,
-      expired: results.filter(x => x.status === "expired").length,
-      upcoming: results.filter(x => x.status === "upcoming").length,
-      events: results
-    };
+    await cleanupOldScreenshots();
+    // Screenshots need the open page, so take them before closing the browser.
+    // Leave at least 60s of the budget for the registration link checks.
+    await captureExpiredCardScreenshots(page, results, deadline - 60000);
+    markTiming("screenshotsMs");
   } finally {
     if (browser) {
       await browser.close().catch(() => {});
     }
   }
+
+  const linkStats = await attachRegistrationLinkChecks(results, { deadline });
+  markTiming("linkChecksMs");
+
+  const expiredWithoutScreenshot = results
+    .filter(event => event.status === "expired" && !event.screenshotAvailable)
+    .map(event => event.eventId);
+
+  const existing = await findExistingScreenshots(expiredWithoutScreenshot).catch(error => {
+    console.error("Could not look up earlier screenshots:", error.message);
+    return new Map();
+  });
+
+  for (const event of results) {
+    const capturedAt = existing.get(event.eventId);
+    if (capturedAt) {
+      event.screenshotUrl = `/api/screenshots/${encodeURIComponent(event.eventId)}`;
+      event.screenshotAvailable = true;
+      event.screenshotCapturedAt = capturedAt;
+    }
+  }
+
+  timings.totalMs = Date.now() - scanStartedAt;
+
+  const diagnostics = {
+    environment: IS_VERCEL ? "vercel" : "local",
+    cardsFound: results.length,
+    uniqueRegistrationLinks: linkStats.uniqueLinks,
+    tabAndAccordionClicks: interactionsUsed,
+    timings
+  };
+
+  console.log("Scan finished:", JSON.stringify(diagnostics));
+
+  return {
+    pageUrl,
+    scannedAt: new Date(scanStartedAt).toISOString(),
+    total: results.length,
+    expired: results.filter(x => x.status === "expired").length,
+    upcoming: results.filter(x => x.status === "upcoming").length,
+    diagnostics,
+    events: results
+  };
 }
 
 /* =========================================================
@@ -1315,7 +1388,7 @@ async function scanPage(pageUrl) {
 ========================================================= */
 
 app.post("/api/scan", async (req, res) => {
-  if (scheduledScanRunning) {
+  if (await isScheduledScanRunning()) {
     return res.status(409).json({
       error: "A scheduled audit is currently running. Manual scanning will unlock as soon as the automated audit finishes."
     });
@@ -1339,7 +1412,7 @@ app.post("/api/scan", async (req, res) => {
     console.error("Manual scan failed:", error);
 
     return res.status(500).json({
-      error: "The page could not be scanned. It may block automated browsers or require additional page-specific handling.",
+      error: `The page could not be scanned: ${error.message}`,
       details: error.message
     });
   }
@@ -2173,12 +2246,125 @@ async function emailScheduledReport(settings, results) {
 }
 
 /* =========================================================
-   SCHEDULED SCAN & CLEANUP CRONS (LOCAL / NON-VERCEL)
+   SCHEDULED SCAN STATE HELPERS
+   Locally: node-cron + memory/file.
+   On Vercel: Supabase is the only source of truth, because every request
+   can land on a different (short-lived) function instance.
 ========================================================= */
 
-async function runScheduledScan() {
-  if (!savedSchedule || scheduledScanRunning) {
-    return;
+// A scheduled run that has been "running" longer than this was killed by
+// the Vercel time limit (or a crash) and must not lock the UI forever.
+const STALE_RUNNING_MS = 10 * 60 * 1000;
+
+// How late a cron ping may arrive and still start the scheduled run.
+// GitHub Actions schedules are often delayed by 5–30 minutes.
+const SCHEDULE_GRACE_MINUTES = Math.max(
+  15,
+  Number(process.env.SCHEDULE_GRACE_MINUTES || 180)
+);
+
+function assertStateStoreAvailable() {
+  if (IS_VERCEL && !pgPool) {
+    throw new Error(
+      "SUPABASE_DB_URL is not configured in the Vercel project, so schedules cannot be saved or run."
+    );
+  }
+}
+
+async function loadSavedSchedule() {
+  if (pgPool) {
+    savedSchedule = await loadMonitorState("saved_schedule");
+  }
+  return savedSchedule;
+}
+
+async function loadLatestScheduledScan() {
+  let latest = latestScheduledScan;
+
+  if (pgPool) {
+    latest = await loadMonitorState("latest_scheduled_scan");
+  }
+
+  if (
+    latest?.status === "running" &&
+    !scheduledScanRunning &&
+    Date.now() - Date.parse(latest.startedAt) > STALE_RUNNING_MS
+  ) {
+    latest = {
+      ...latest,
+      status: "failed",
+      emailSent: false,
+      error: "The scheduled audit did not finish (it was stopped by the server time limit). It will run again at the next scheduled time."
+    };
+  }
+
+  return latest || null;
+}
+
+async function isScheduledScanRunning() {
+  if (scheduledScanRunning) return true;
+  if (!IS_VERCEL) return false;
+  const latest = await loadLatestScheduledScan().catch(() => null);
+  return latest?.status === "running";
+}
+
+/**
+ * Returns the most recent time (Luxon DateTime, in the schedule's time zone)
+ * at which the schedule should have run, at or before `now`.
+ */
+function getLatestOccurrence(schedule, now = DateTime.now()) {
+  const zoned = now.setZone(schedule.timezone);
+  if (!zoned.isValid) return null;
+
+  const [hour, minute] = String(schedule.time || "").split(":").map(Number);
+  if (!Number.isInteger(hour) || !Number.isInteger(minute)) return null;
+
+  const atTime = dt => dt.set({ hour, minute, second: 0, millisecond: 0 });
+
+  if (schedule.frequency === "daily") {
+    let candidate = atTime(zoned);
+    if (candidate > zoned) candidate = atTime(zoned.minus({ days: 1 }));
+    return candidate;
+  }
+
+  if (schedule.frequency === "weekly") {
+    const cronDay = Number(schedule.dayOfWeek); // 0 = Sunday (cron style)
+    const luxonDay = cronDay === 0 ? 7 : cronDay; // Luxon: 1 = Monday ... 7 = Sunday
+    let candidate = atTime(zoned.minus({ days: (zoned.weekday - luxonDay + 7) % 7 }));
+    if (candidate > zoned) candidate = atTime(candidate.minus({ weeks: 1 }));
+    return candidate;
+  }
+
+  if (schedule.frequency === "monthly") {
+    const day = Number(schedule.dayOfMonth) || 1;
+    const inMonth = monthStart =>
+      atTime(monthStart.set({ day: Math.min(day, monthStart.daysInMonth) }));
+    let candidate = inMonth(zoned.startOf("month"));
+    if (candidate > zoned) candidate = inMonth(zoned.startOf("month").minus({ months: 1 }));
+    return candidate;
+  }
+
+  return null;
+}
+
+let lastLocalClaim = null;
+
+async function claimOccurrence(occurrenceKey) {
+  if (pgPool) {
+    return claimScheduledOccurrence(occurrenceKey);
+  }
+  if (lastLocalClaim === occurrenceKey) return false;
+  lastLocalClaim = occurrenceKey;
+  return true;
+}
+
+/* =========================================================
+   SCHEDULED SCAN RUNNER
+========================================================= */
+
+async function runScheduledScan(schedule = savedSchedule, meta = {}) {
+  if (!schedule || scheduledScanRunning) {
+    return null;
   }
 
   scheduledScanRunning = true;
@@ -2189,10 +2375,12 @@ async function runScheduledScan() {
     completedAt: null,
     status: "running",
     emailSent: false,
-    recipients: Array.isArray(savedSchedule.emails) && savedSchedule.emails.length
-      ? savedSchedule.emails
-      : parseEmailList(savedSchedule.email).valid,
-    schedule: savedSchedule
+    trigger: meta.trigger || "cron",
+    scheduledFor: meta.occurrence || null,
+    recipients: Array.isArray(schedule.emails) && schedule.emails.length
+      ? schedule.emails
+      : parseEmailList(schedule.email).valid,
+    schedule
   };
 
   await saveMonitorState("latest_scheduled_scan", latestScheduledScan).catch(err =>
@@ -2200,12 +2388,12 @@ async function runScheduledScan() {
   );
 
   console.log(
-    `Scheduled event scan started at ${startedAt} for ${savedSchedule.url} (${savedSchedule.frequency} at ${savedSchedule.time} ${savedSchedule.timezone}).`
+    `Scheduled event scan started at ${startedAt} for ${schedule.url} (${schedule.frequency} at ${schedule.time} ${schedule.timezone}).`
   );
 
   try {
-    const results = await scanPage(savedSchedule.url);
-    const recipients = await emailScheduledReport(savedSchedule, results);
+    const results = await scanPage(schedule.url);
+    const recipients = await emailScheduledReport(schedule, results);
     const completedAt = new Date().toISOString();
 
     latestScheduledScan = {
@@ -2213,6 +2401,8 @@ async function runScheduledScan() {
       completedAt,
       status: "completed",
       emailSent: true,
+      trigger: meta.trigger || "cron",
+      scheduledFor: meta.occurrence || null,
       recipients,
       summary: {
         total: results.total,
@@ -2220,12 +2410,9 @@ async function runScheduledScan() {
         upcoming: results.upcoming,
         pageUrl: results.pageUrl
       },
-      schedule: savedSchedule
+      diagnostics: results.diagnostics,
+      schedule
     };
-
-    await saveMonitorState("latest_scheduled_scan", latestScheduledScan).catch(err =>
-      console.error("Failed to save completed scan state:", err.message)
-    );
 
     console.log(
       `Scheduled scan completed. ${results.total} cards scanned. Report sent to ${recipients.join(", ")}.`
@@ -2236,13 +2423,11 @@ async function runScheduledScan() {
       completedAt: new Date().toISOString(),
       status: "failed",
       emailSent: false,
+      trigger: meta.trigger || "cron",
+      scheduledFor: meta.occurrence || null,
       error: error.message,
-      schedule: savedSchedule
+      schedule
     };
-
-    await saveMonitorState("latest_scheduled_scan", latestScheduledScan).catch(err =>
-      console.error("Failed to save failed scan state:", err.message)
-    );
 
     console.error(
       "Scheduled scan failed:",
@@ -2251,6 +2436,12 @@ async function runScheduledScan() {
   } finally {
     scheduledScanRunning = false;
   }
+
+  await saveMonitorState("latest_scheduled_scan", latestScheduledScan).catch(err =>
+    console.error("Failed to save scan state:", err.message)
+  );
+
+  return latestScheduledScan;
 }
 
 function startScreenshotCleanupCron() {
@@ -2282,7 +2473,7 @@ function startScreenshotCleanupCron() {
 }
 
 /* =========================================================
-   ACTIVATE SCHEDULE
+   ACTIVATE SCHEDULE (LOCAL node-cron; ON VERCEL THE CRON ENDPOINT IS USED)
 ========================================================= */
 
 function activateSchedule(settings) {
@@ -2304,7 +2495,7 @@ function activateSchedule(settings) {
   scheduledTask = cron.schedule(
     expression,
     () => {
-      runScheduledScan();
+      runScheduledScan(settings, { trigger: "node-cron" });
     },
     {
       timezone: settings.timezone
@@ -2317,57 +2508,133 @@ function activateSchedule(settings) {
 }
 
 /* =========================================================
+   CRON ENDPOINT (CALLED EVERY 15 MIN BY GITHUB ACTIONS ON VERCEL)
+   Runs the saved schedule only when it is due, and only once per
+   scheduled time. Protected by the CRON_SECRET bearer token.
+========================================================= */
+
+function isAuthorizedCronRequest(req) {
+  const secret = process.env.CRON_SECRET || "";
+  if (!secret) return false;
+  const provided = Buffer.from(String(req.get("authorization") || ""));
+  const expected = Buffer.from(`Bearer ${secret}`);
+  return provided.length === expected.length && crypto.timingSafeEqual(provided, expected);
+}
+
+app.all("/api/cron/scheduled-scan", async (req, res) => {
+  if (!process.env.CRON_SECRET) {
+    return res.status(503).json({
+      error: "CRON_SECRET is not configured on the server."
+    });
+  }
+
+  if (!isAuthorizedCronRequest(req)) {
+    return res.status(401).json({ error: "Unauthorized." });
+  }
+
+  try {
+    assertStateStoreAvailable();
+
+    const schedule = await loadSavedSchedule();
+
+    if (!schedule) {
+      return res.json({ ran: false, reason: "No schedule is saved." });
+    }
+
+    const force = ["1", "true", "yes"].includes(String(req.query.force || "").toLowerCase());
+    const now = DateTime.now();
+    const occurrence = getLatestOccurrence(schedule, now);
+    let occurrenceKey;
+
+    if (force) {
+      occurrenceKey = `forced-${now.toUTC().toISO()}`;
+    } else {
+      if (!occurrence) {
+        return res.json({ ran: false, reason: "Could not work out the scheduled time." });
+      }
+
+      const savedAt = schedule.savedAt ? DateTime.fromISO(schedule.savedAt) : null;
+      if (savedAt?.isValid && occurrence < savedAt) {
+        return res.json({
+          ran: false,
+          reason: "Not due yet: the schedule was saved after its most recent scheduled time."
+        });
+      }
+
+      const minutesLate = now.diff(occurrence, "minutes").minutes;
+      if (minutesLate > SCHEDULE_GRACE_MINUTES) {
+        return res.json({
+          ran: false,
+          reason: `Not due: the most recent scheduled time (${occurrence.toISO()}) was ${Math.round(minutesLate)} minutes ago.`
+        });
+      }
+
+      occurrenceKey = occurrence.toUTC().toISO();
+    }
+
+    if (!(await claimOccurrence(occurrenceKey))) {
+      return res.json({
+        ran: false,
+        reason: `Already started for the scheduled time ${occurrenceKey}.`
+      });
+    }
+
+    const outcome = await runScheduledScan(schedule, {
+      occurrence: occurrenceKey,
+      trigger: force ? "forced" : "cron"
+    });
+
+    const failed = !outcome || outcome.status !== "completed";
+
+    return res.status(failed ? 500 : 200).json({
+      ran: true,
+      status: outcome?.status || "skipped",
+      error: outcome?.error,
+      summary: outcome?.summary,
+      recipients: outcome?.recipients,
+      diagnostics: outcome?.diagnostics
+    });
+  } catch (error) {
+    console.error("Cron endpoint failed:", error);
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+/* =========================================================
    GET CURRENT SCHEDULE & LATEST RUN
 ========================================================= */
 
 app.get("/api/schedule", async (req, res) => {
-  if (!savedSchedule && pgPool) {
-    try {
-      const stored = await loadMonitorState("saved_schedule");
-      if (stored) {
-        savedSchedule = stored;
-      }
-    } catch (err) {
-      console.error("Failed to load schedule from Supabase:", err.message);
+  let schedule = savedSchedule;
+  try {
+    schedule = await loadSavedSchedule();
+  } catch (err) {
+    console.error("Failed to load schedule from Supabase:", err.message);
+    if (IS_VERCEL) {
+      return res.status(500).json({ error: `Could not load the saved schedule: ${err.message}` });
     }
   }
 
-  if (!savedSchedule) {
-    return res.json({
-      enabled: false,
-      running: scheduledScanRunning,
-      schedule: null,
-      serverlessNote: IS_VERCEL
-        ? "Background cron timers do not run continuously on Vercel serverless."
-        : undefined
-    });
-  }
+  const running = await isScheduledScanRunning();
 
   return res.json({
-    enabled: true,
-    running: scheduledScanRunning,
-    schedule: savedSchedule,
-    serverlessNote: IS_VERCEL
-      ? "Schedule persisted in Supabase; background cron timers do not run continuously on Vercel serverless."
-      : undefined
+    enabled: Boolean(schedule),
+    running,
+    schedule: schedule || null
   });
 });
 
 app.get("/api/schedule/latest", async (req, res) => {
-  if (!latestScheduledScan && pgPool) {
-    try {
-      const storedLatest = await loadMonitorState("latest_scheduled_scan");
-      if (storedLatest) {
-        latestScheduledScan = storedLatest;
-      }
-    } catch (err) {
-      console.error("Failed to load latest scan from Supabase:", err.message);
-    }
+  let latest = latestScheduledScan;
+  try {
+    latest = await loadLatestScheduledScan();
+  } catch (err) {
+    console.error("Failed to load latest scan from Supabase:", err.message);
   }
 
   res.json({
-    running: scheduledScanRunning,
-    latest: latestScheduledScan
+    running: scheduledScanRunning || latest?.status === "running",
+    latest
   });
 });
 
@@ -2393,7 +2660,8 @@ app.post("/api/schedule", async (req, res) => {
       req.body?.timezone ||
       process.env.SCHEDULE_TIMEZONE ||
       "Asia/Kolkata"
-    )
+    ),
+    savedAt: new Date().toISOString()
   };
 
   const validationError = validateSchedule(settings);
@@ -2405,6 +2673,8 @@ app.post("/api/schedule", async (req, res) => {
   }
 
   try {
+    assertStateStoreAvailable();
+
     const { unverified } = await verifyEmailAddresses(settings.emails);
 
     if (unverified.length > 0) {
@@ -2415,27 +2685,33 @@ app.post("/api/schedule", async (req, res) => {
 
     getCronExpression(settings);
 
+    if (IS_VERCEL) {
+      // On Vercel the schedule only exists in Supabase; fail loudly if it can't be saved.
+      await saveMonitorState("saved_schedule", settings);
+    } else {
+      await saveMonitorState("saved_schedule", settings).catch(err =>
+        console.error("Failed to persist schedule to Supabase:", err.message)
+      );
+    }
+
     saveScheduleToFile(settings);
     activateSchedule(settings);
-    await saveMonitorState("saved_schedule", settings).catch(err =>
-      console.error("Failed to persist schedule to Supabase:", err.message)
-    );
 
     const smtpWarning = !hasSmtpConfig()
       ? " Note: SMTP settings are missing, so scheduled emails will not send until configured."
       : "";
-    const vercelNote = IS_VERCEL
-      ? " Note: Schedule saved to Supabase; background cron timers do not run continuously on Vercel serverless."
+    const cronWarning = IS_VERCEL && !process.env.CRON_SECRET
+      ? " Note: CRON_SECRET is not set, so the scheduled trigger cannot run yet."
       : "";
 
     return res.json({
       success: true,
-      running: scheduledScanRunning,
-      message: `Your scheduled scan has been saved.${smtpWarning}${vercelNote}`,
-      schedule: savedSchedule
+      running: await isScheduledScanRunning(),
+      message: `Your scheduled scan has been saved.${smtpWarning}${cronWarning}`,
+      schedule: settings
     });
   } catch (error) {
-    return res.status(400).json({
+    return res.status(IS_VERCEL ? 500 : 400).json({
       error: error.message
     });
   }
@@ -2446,6 +2722,20 @@ app.post("/api/schedule", async (req, res) => {
 ========================================================= */
 
 app.delete("/api/schedule", async (req, res) => {
+  try {
+    assertStateStoreAvailable();
+
+    if (IS_VERCEL) {
+      await deleteMonitorState("saved_schedule");
+    } else {
+      await deleteMonitorState("saved_schedule").catch(err =>
+        console.error("Failed to delete schedule from Supabase:", err.message)
+      );
+    }
+  } catch (error) {
+    return res.status(500).json({ error: error.message });
+  }
+
   if (scheduledTask) {
     scheduledTask.stop();
     scheduledTask = null;
@@ -2457,13 +2747,9 @@ app.delete("/api/schedule", async (req, res) => {
     fs.unlinkSync(SCHEDULE_FILE);
   }
 
-  await deleteMonitorState("saved_schedule").catch(err =>
-    console.error("Failed to delete schedule from Supabase:", err.message)
-  );
-
   return res.json({
     success: true,
-    running: scheduledScanRunning,
+    running: await isScheduledScanRunning(),
     message: "Scheduled scanning has been disabled."
   });
 });

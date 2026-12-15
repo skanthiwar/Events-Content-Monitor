@@ -9,7 +9,7 @@
     "dev": "node --watch server.js"
   },
   "dependencies": {
-    "@sparticuz/chromium": "^158.0.1",
+    "@sparticuz/chromium": "158.0.1",
     "better-sqlite3": "^13.2.0",
     "chrono-node": "^2.8.0",
     "dotenv": "^18.0.10",
@@ -20,7 +20,10 @@
     "nodemailer": "^10.6.2",
     "pg": "^8.23.1",
     "playwright": "^1.51.0",
-    "playwright-core": "^1.66.0",
+    "playwright-core": "1.66.0",
     "xlsx": "^0.18.5"
+  },
+  "engines": {
+    "node": "24.x"
   }
 }

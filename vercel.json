@@ -1,5 +1,6 @@
 {
   "version": 2,
+  "fluid": true,
   "rewrites": [
     {
       "source": "/api/(.*)",
@@ -16,7 +17,8 @@
   ],
   "functions": {
     "api/index.js": {
-      "maxDuration": 60
+      "maxDuration": 300,
+      "includeFiles": "node_modules/@sparticuz/chromium/bin/**"
     }
   }
 }

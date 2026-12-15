@@ -45,6 +45,25 @@ let resultsSearchQuery = "";
 
 /* General helpers */
 
+/**
+ * Reads a JSON API response. If the server (e.g. Vercel on a timeout or
+ * crash) returns a non-JSON error page, turn it into a readable error
+ * instead of "Unexpected token ... is not valid JSON".
+ */
+async function readJsonResponse(response) {
+  const text = await response.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    if (response.status === 504 || /FUNCTION_INVOCATION_TIMEOUT/i.test(text)) {
+      return { error: "The server took too long to finish the scan (time limit reached). Please try again." };
+    }
+    return {
+      error: `The server returned an unexpected response (HTTP ${response.status}). ${text.replace(/\s+/g, " ").trim().slice(0, 160)}`
+    };
+  }
+}
+
 function cleanDisplay(value) {
   return String(value ?? "").replace(/\s+/g, " ").trim();
 }
@@ -2831,7 +2850,7 @@ scanButton?.addEventListener("click", async () => {
       body: JSON.stringify({ url })
     });
 
-    const data = await response.json();
+    const data = await readJsonResponse(response);
 
     if (!response.ok) {
       throw new Error(data.error || "The scan failed.");
@@ -3063,7 +3082,7 @@ function setScheduleForm(schedule = {}) {
 async function loadSchedule() {
   try {
     const response = await fetch("/api/schedule");
-    const data = await response.json();
+    const data = await readJsonResponse(response);
 
     if (!response.ok) {
       throw new Error(data.error || "Unable to load saved schedule.");
@@ -3197,7 +3216,7 @@ saveScheduleButton?.addEventListener("click", async () => {
       body: JSON.stringify(payload)
     });
 
-    const data = await response.json();
+    const data = await readJsonResponse(response);
 
     if (!response.ok) {
       throw new Error(
@@ -3242,7 +3261,7 @@ disableScheduleButton?.addEventListener("click", async () => {
       method: "DELETE"
     });
 
-    const data = await response.json();
+    const data = await readJsonResponse(response);
 
     if (!response.ok) {
       throw new Error(
