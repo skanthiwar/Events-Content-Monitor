@@ -2,6 +2,18 @@
   "version": 2,
   "rewrites": [
     {
+      "source": "/api/(.*)",
+      "destination": "/server.js"
+    },
+    {
+      "source": "/assets/(.*)",
+      "destination": "/server.js"
+    },
+    {
+      "source": "/favicon.ico",
+      "destination": "/server.js"
+    },
+    {
       "source": "/(.*)",
       "destination": "/server.js"
     }
