@@ -60,14 +60,36 @@ app.get("/favicon.ico", (req, res) => {
    SUPABASE POSTGRES STATE STORAGE (monitor_state)
 ========================================================= */
 
-const SUPABASE_DB_URL = process.env.SUPABASE_DB_URL || "";
+// SUPABASE_DB_URL is preferred. The Supabase <-> Vercel integration creates
+// POSTGRES_URL instead, so accept that (and DATABASE_URL) as well.
+const DB_URL_ENV_NAMES = ["SUPABASE_DB_URL", "POSTGRES_URL", "DATABASE_URL"];
+const DB_URL_ENV_NAME = DB_URL_ENV_NAMES.find(name => String(process.env[name] || "").trim()) || null;
+const SUPABASE_DB_URL = DB_URL_ENV_NAME ? process.env[DB_URL_ENV_NAME].trim() : "";
+
+/**
+ * pg lets "sslmode=..." in the URL override the `ssl` option below, which
+ * turns on strict certificate checking and fails against Supabase with
+ * "self-signed certificate in certificate chain". Strip the SSL query
+ * parameters (and Supabase's "supa" pooler hint) so our ssl option applies.
+ */
+function normalizeDbUrl(rawUrl) {
+  try {
+    const url = new URL(rawUrl);
+    for (const param of ["sslmode", "sslcert", "sslkey", "sslrootcert", "uselibpqcompat", "supa"]) {
+      url.searchParams.delete(param);
+    }
+    return url.toString();
+  } catch {
+    return rawUrl;
+  }
+}
 
 let pgPool = null;
 let supabaseSchemaReady = false;
 
 if (SUPABASE_DB_URL) {
   pgPool = new Pool({
-    connectionString: SUPABASE_DB_URL,
+    connectionString: normalizeDbUrl(SUPABASE_DB_URL),
     max: IS_VERCEL ? 1 : 5,
     idleTimeoutMillis: 10000,
     connectionTimeoutMillis: 10000,
@@ -2266,7 +2288,7 @@ const SCHEDULE_GRACE_MINUTES = Math.max(
 function assertStateStoreAvailable() {
   if (IS_VERCEL && !pgPool) {
     throw new Error(
-      "SUPABASE_DB_URL is not configured in the Vercel project, so schedules cannot be saved or run."
+      "No database connection is configured on Vercel, so schedules cannot be saved or run. Add SUPABASE_DB_URL (or POSTGRES_URL) for the Production environment in Vercel > Settings > Environment Variables, then redeploy. Open /api/health to check."
     );
   }
 }
@@ -2598,6 +2620,53 @@ app.all("/api/cron/scheduled-scan", async (req, res) => {
     console.error("Cron endpoint failed:", error);
     return res.status(500).json({ error: error.message });
   }
+});
+
+/* =========================================================
+   HEALTH / CONFIGURATION CHECK
+   Shows which settings the deployment can see (never their values).
+========================================================= */
+
+app.get("/api/health", async (req, res) => {
+  const database = {
+    configured: Boolean(pgPool),
+    variableUsed: DB_URL_ENV_NAME,
+    connected: false,
+    error: null
+  };
+
+  if (pgPool) {
+    try {
+      await initSupabaseSchema();
+      await pgPool.query("SELECT 1");
+      database.connected = true;
+    } catch (error) {
+      database.error = error.message;
+    }
+  } else {
+    database.error = `None of ${DB_URL_ENV_NAMES.join(", ")} is set for this deployment.`;
+  }
+
+  const smtpMissing = ["SMTP_HOST", "SMTP_USER", "SMTP_PASS"].filter(name => !process.env[name]);
+
+  const checks = {
+    environment: IS_VERCEL ? `vercel (${process.env.VERCEL_ENV || "unknown"})` : "local",
+    nodeVersion: process.version,
+    database,
+    email: {
+      configured: smtpMissing.length === 0,
+      missing: smtpMissing
+    },
+    scheduledTrigger: {
+      cronSecretConfigured: Boolean(process.env.CRON_SECRET)
+    }
+  };
+
+  const ok = database.connected && checks.email.configured &&
+    (!IS_VERCEL || checks.scheduledTrigger.cronSecretConfigured);
+
+  res.set("Cache-Control", "no-store");
+  return res.status(ok ? 200 : 503).json({ ok, ...checks });
 });
 
 /* =========================================================
