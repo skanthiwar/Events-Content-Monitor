@@ -15,23 +15,26 @@ const chrono = require("chrono-node");
 const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
 const BASE_DIR = IS_VERCEL ? "/tmp" : __dirname;
 
-let playwrightCoreChromium = null;
-let sparticuzChromium = null;
 let localPlaywright = null;
 
-if (IS_VERCEL) {
-  try {
-    playwrightCoreChromium = require("playwright-core").chromium;
-    sparticuzChromium = require("@sparticuz/chromium");
-  } catch (err) {
-    console.error("Failed to load Vercel browser packages:", err.message);
-  }
-} else {
+if (!IS_VERCEL) {
   try {
     localPlaywright = require("playwright");
   } catch (err) {
     console.error("Failed to load local playwright package:", err.message);
   }
+}
+
+async function loadVercelChromium() {
+  const { chromium } = require("playwright-core");
+  const chromiumMod = await import("@sparticuz/chromium");
+  const sparticuz = chromiumMod?.default || chromiumMod;
+
+  if (!chromium || !sparticuz || typeof sparticuz.executablePath !== "function") {
+    throw new Error("Vercel browser packages (playwright-core or @sparticuz/chromium) could not be loaded.");
+  }
+
+  return { chromium, sparticuz };
 }
 
 const app = express();
@@ -889,23 +892,18 @@ async function scanPage(pageUrl) {
 
   try {
     if (IS_VERCEL) {
-      if (!playwrightCoreChromium || !sparticuzChromium) {
-        throw new Error(
-          "Vercel browser packages (playwright-core or @sparticuz/chromium) are not loaded."
-        );
-      }
+      const { chromium, sparticuz } = await loadVercelChromium();
+      const executablePath = await sparticuz.executablePath();
 
-      const executablePath = await sparticuzChromium.executablePath();
-
-      browser = await playwrightCoreChromium.launch({
+      browser = await chromium.launch({
         args: [
-          ...sparticuzChromium.args,
+          ...sparticuz.args,
           "--disable-blink-features=AutomationControlled",
           "--no-sandbox",
           "--disable-dev-shm-usage"
         ],
         executablePath,
-        headless: sparticuzChromium.headless ?? true
+        headless: sparticuz.headless ?? true
       });
     } else {
       if (!localPlaywright?.chromium) {
