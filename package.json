@@ -18,6 +18,7 @@
     "luxon": "^3.5.0",
     "node-cron": "^4.6.0",
     "nodemailer": "^10.6.2",
+    "pg": "^8.23.1",
     "playwright": "^1.51.0",
     "playwright-core": "^1.66.0",
     "xlsx": "^0.18.5"
