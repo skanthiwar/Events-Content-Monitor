@@ -896,10 +896,14 @@ async function scanPage(pageUrl) {
       }
 
       const executablePath = await sparticuzChromium.executablePath();
-      console.log("Launching serverless Chromium from:", executablePath);
 
       browser = await playwrightCoreChromium.launch({
-        args: sparticuzChromium.args,
+        args: [
+          ...sparticuzChromium.args,
+          "--disable-blink-features=AutomationControlled",
+          "--no-sandbox",
+          "--disable-dev-shm-usage"
+        ],
         executablePath,
         headless: sparticuzChromium.headless ?? true
       });
@@ -919,8 +923,8 @@ async function scanPage(pageUrl) {
 
     const context = await browser.newContext({
       viewport: {
-        width: 1440,
-        height: 1000
+        width: 1280,
+        height: 800
       },
       userAgent:
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -928,28 +932,24 @@ async function scanPage(pageUrl) {
     });
 
     const page = await context.newPage();
-    page.setDefaultTimeout(30000);
-    page.setDefaultNavigationTimeout(45000);
+    page.setDefaultTimeout(12000);
+    page.setDefaultNavigationTimeout(20000);
 
     await page.goto(pageUrl, {
-      waitUntil: "commit",
-      timeout: 45000
+      waitUntil: "domcontentloaded",
+      timeout: 20000
     });
 
     await page
-      .waitForLoadState("domcontentloaded", { timeout: 25000 })
+      .waitForSelector(".event-card", { timeout: 8000 })
       .catch(() => {});
 
-    await page
-      .waitForSelector(".event-card", { timeout: 15000 })
-      .catch(() => {});
-
-    await page.waitForTimeout(1500);
+    await page.waitForTimeout(500);
 
     await clickVisibleTabCandidates(page);
     await expandAccordions(page);
 
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(300);
 
     const events = await extractCards(page, pageUrl);
     const now = new Date();
