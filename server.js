@@ -982,7 +982,19 @@ async function scanPage(pageUrl) {
 
     await attachRegistrationLinkChecks(results);
     cleanupOldScreenshots();
-    await captureExpiredCardScreenshots(page, results);
+
+    if (!IS_VERCEL) {
+      await captureExpiredCardScreenshots(page, results);
+    } else {
+      for (const event of results) {
+        if (event.status === "expired") {
+          event.eventId = createEventId(event);
+          event.screenshotAvailable = false;
+          event.screenshotUrl = null;
+          event.screenshotError = "Screenshots are disabled in serverless mode on Vercel.";
+        }
+      }
+    }
 
     for (const event of results) {
       if (event.status === "expired") {
