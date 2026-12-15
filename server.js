@@ -16,7 +16,10 @@ const chrono = require("chrono-node");
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-const DATA_DIR = path.join(__dirname, "data");
+const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
+const BASE_DIR = IS_VERCEL ? "/tmp" : __dirname;
+
+const DATA_DIR = path.join(BASE_DIR, "data");
 const SCREENSHOTS_DIR = path.join(DATA_DIR, "screenshots");
 const SCHEDULE_FILE = path.join(DATA_DIR, "schedule.json");
 const DATABASE_FILE = path.join(DATA_DIR, "event-audit.db");
@@ -28,15 +31,13 @@ const SCREENSHOT_CLEANUP_CRON = process.env.SCREENSHOT_CLEANUP_CRON || "0 2 * * 
 const DEFAULT_EVENT_TZ = process.env.DEFAULT_EVENT_TZ || "America/Chicago";
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
 
 app.use(express.json({ limit: "1mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 app.use("/assets", express.static(path.join(__dirname, "assets")));
 app.get("/favicon.ico", (req, res) => {
   res.redirect(302, "/assets/SP-Logo-Secondary.gif");
-});
-app.get("/favicon.ico", (req, res) => {
-  res.status(204).end();
 });
 
 /* =========================================================
