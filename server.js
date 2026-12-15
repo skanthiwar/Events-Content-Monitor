@@ -890,29 +890,18 @@ async function scanPage(pageUrl) {
   try {
     if (IS_VERCEL) {
       if (!playwrightCoreChromium || !sparticuzChromium) {
-        throw new Error("Vercel browser dependencies (playwright-core / @sparticuz/chromium) are not loaded.");
-      }
-
-      if (typeof sparticuzChromium.setGraphicsMode === "function") {
-        sparticuzChromium.setGraphicsMode(false);
+        throw new Error(
+          "Vercel browser packages (playwright-core or @sparticuz/chromium) are not loaded."
+        );
       }
 
       const executablePath = await sparticuzChromium.executablePath();
-      const execDir = path.dirname(executablePath);
-      if (execDir) {
-        process.env.LD_LIBRARY_PATH = process.env.LD_LIBRARY_PATH
-          ? `${execDir}:${process.env.LD_LIBRARY_PATH}`
-          : execDir;
-      }
+      console.log("Launching serverless Chromium from:", executablePath);
 
       browser = await playwrightCoreChromium.launch({
-        args: [
-          ...sparticuzChromium.args,
-          "--disable-blink-features=AutomationControlled",
-          "--no-sandbox"
-        ],
+        args: sparticuzChromium.args,
         executablePath,
-        headless: true
+        headless: sparticuzChromium.headless ?? true
       });
     } else {
       if (!localPlaywright?.chromium) {
