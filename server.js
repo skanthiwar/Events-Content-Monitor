@@ -840,21 +840,46 @@ function stripHtmlToText(htmlFragment = "") {
     .trim();
 }
 
-function extractFieldFromBlock(blockHtml, classPattern) {
-  const regex = new RegExp(
-    `<[^>]*class=["'][^"']*\\b(?:${classPattern})\\b[^"']*["'][^>]*>([\\s\\S]*?)<\\/[^>]+>`,
+function extractNestedByClass(blockHtml, classPattern) {
+  const openRegex = new RegExp(
+    `<([a-z0-9:-]+)\\b[^>]*class=["'][^"']*\\b(?:${classPattern})\\b[^"']*["'][^>]*>`,
     "i"
   );
-  const match = blockHtml.match(regex);
-  return match ? stripHtmlToText(match[1]) : "";
+  const openMatch = openRegex.exec(blockHtml);
+  if (!openMatch) return "";
+
+  const tagName = openMatch[1].toLowerCase();
+  const startPos = openMatch.index + openMatch[0].length;
+  const tagTokenRegex = new RegExp(`<(\\/?)${tagName}\\b[^>]*>`, "gi");
+  tagTokenRegex.lastIndex = startPos;
+
+  let depth = 1;
+  let endPos = blockHtml.length;
+  let token;
+
+  while ((token = tagTokenRegex.exec(blockHtml)) !== null) {
+    if (token[1] === "/") {
+      depth--;
+      if (depth === 0) {
+        endPos = token.index;
+        break;
+      }
+    } else if (!token[0].endsWith("/>")) {
+      depth++;
+    }
+  }
+
+  return stripHtmlToText(blockHtml.slice(startPos, endPos));
 }
 
 function extractCardsFromHtml(html, pageUrl) {
+  const sourceHtml = String(html || "");
   const cardStarts = [];
-  const startRegex = /<([a-z0-9:-]+)\b[^>]*class=["'][^"']*\bevent-card\b[^"']*["'][^>]*>/gi;
+  const startRegex =
+    /<([a-z0-9:-]+)\b[^>]*class=["'][^"']*\b(?:event-card|event_card|event-item|events-card)\b[^"']*["'][^>]*>/gi;
   let match;
 
-  while ((match = startRegex.exec(html)) !== null) {
+  while ((match = startRegex.exec(sourceHtml)) !== null) {
     cardStarts.push({
       tagName: match[1].toLowerCase(),
       startIndex: match.index,
@@ -863,38 +888,67 @@ function extractCardsFromHtml(html, pageUrl) {
   }
 
   return cardStarts.map((cardInfo, idx) => {
-    const nextStart = cardStarts[idx + 1]?.startIndex ?? html.length;
-    const blockHtml = html.slice(cardInfo.openEndIndex, nextStart);
+    const nextStart = cardStarts[idx + 1]?.startIndex ?? sourceHtml.length;
+    const blockHtml = sourceHtml.slice(cardInfo.openEndIndex, nextStart);
+    const prefixHtml = sourceHtml.slice(
+      Math.max(0, cardInfo.startIndex - 2500),
+      cardInfo.startIndex
+    );
 
     const headingMatch = blockHtml.match(
-      /<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>/i
+      /<h[1-5][^>]*>([\s\S]*?)<\/h[1-5]>/i
     );
-    const title = headingMatch
-      ? stripHtmlToText(headingMatch[1]) || "Untitled event"
-      : "Untitled event";
+    const titleClassMatch = !headingMatch
+      ? extractNestedByClass(blockHtml, "event-title|card-title|title")
+      : "";
 
-    const date = extractFieldFromBlock(
+    const title =
+      stripHtmlToText(headingMatch?.[1] || "") ||
+      titleClassMatch ||
+      "Untitled event";
+
+    let date = extractNestedByClass(
       blockHtml,
-      "event-card__date|event-date|date"
+      "event-card__date|event-date|event_date|date"
     );
+
+    if (!date) {
+      const timeMatch = blockHtml.match(/<time[^>]*>([\s\S]*?)<\/time>/i);
+      if (timeMatch?.[1]) {
+        date = stripHtmlToText(timeMatch[1]);
+      } else {
+        const plainText = stripHtmlToText(blockHtml);
+        const dateGuess = plainText.match(
+          /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+\d{4}(?:\s+(?:at\s+)?\d{1,2}:\d{2}\s*[AP]M(?:\s*(?:-|–|to)\s*\d{1,2}:\d{2}\s*[AP]M)?(?:\s*(?:CT|CST|CDT|ET|EST|EDT|MT|MST|MDT|PT|PST|PDT))?)?/i
+        );
+        if (dateGuess?.[0]) {
+          date = dateGuess[0].trim();
+        }
+      }
+    }
 
     const credit =
-      extractFieldFromBlock(
+      extractNestedByClass(
         blockHtml,
         "event-card__credits|event-credits|ce-credits|credit-text|credits"
       ) || "Not available";
 
     const venue =
-      extractFieldFromBlock(
+      extractNestedByClass(
         blockHtml,
         "event-card__venue|event-venue|event-location|venue|location"
       ) || "Not available";
 
     const description =
-      extractFieldFromBlock(
+      extractNestedByClass(
         blockHtml,
         "event-card__description|event-description|event-summary|card-text"
       ) || "Not available";
+
+    const categoryMatch = prefixHtml.match(
+      /<[^>]*class=["'][^"']*(?:category-title|event-category-title)[^"']*["'][^>]*>([\s\S]*?)<\/[^>]+>/i
+    );
+    const category = categoryMatch ? stripHtmlToText(categoryMatch[1]) : "";
 
     const hrefMatch = blockHtml.match(/<a\b[^>]*href=["']([^"']+)["'][^>]*>/i);
     const imgMatch = blockHtml.match(/<img\b[^>]*src=["']([^"']+)["'][^>]*>/i);
@@ -917,6 +971,8 @@ function extractCardsFromHtml(html, pageUrl) {
       }
     }
 
+    const pageLocation = [category].filter(Boolean).join(" / ");
+
     return {
       index: idx + 1,
       title,
@@ -925,10 +981,10 @@ function extractCardsFromHtml(html, pageUrl) {
       venue,
       description,
       tab: "",
-      category: "",
+      category,
       accordion: "",
-      pageLocation: "",
-      location: "",
+      pageLocation,
+      location: pageLocation,
       registrationUrl,
       imageUrl,
       sourceUrl: pageUrl
