@@ -25,18 +25,6 @@ if (!IS_VERCEL) {
   }
 }
 
-async function loadVercelChromium() {
-  const { chromium } = require("playwright-core");
-  const chromiumMod = await import("@sparticuz/chromium");
-  const sparticuz = chromiumMod?.default || chromiumMod;
-
-  if (!chromium || !sparticuz || typeof sparticuz.executablePath !== "function") {
-    throw new Error("Vercel browser packages (playwright-core or @sparticuz/chromium) could not be loaded.");
-  }
-
-  return { chromium, sparticuz };
-}
-
 const app = express();
 const PORT = process.env.PORT || 3000;
 
@@ -53,7 +41,9 @@ const DEFAULT_EVENT_TZ = process.env.DEFAULT_EVENT_TZ || "America/Chicago";
 
 try {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
+  if (!IS_VERCEL) {
+    fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
+  }
 } catch (err) {
   console.error("Failed to create working directories:", err.message);
 }
@@ -66,7 +56,7 @@ app.get("/favicon.ico", (req, res) => {
 });
 
 /* =========================================================
-   SQLITE DATABASE & SCREENSHOT CLEANUP
+   SQLITE DATABASE & SCREENSHOT CLEANUP (LOCAL / NON-VERCEL)
 ========================================================= */
 
 let db = null;
@@ -74,67 +64,69 @@ let saveScreenshotStatement = null;
 let getScreenshotStatement = null;
 let deleteExpiredScreenshotsStatement = null;
 
-try {
-  db = new Database(DATABASE_FILE);
-  db.pragma("journal_mode = WAL");
-  db.pragma("foreign_keys = ON");
+if (!IS_VERCEL) {
+  try {
+    db = new Database(DATABASE_FILE);
+    db.pragma("journal_mode = WAL");
+    db.pragma("foreign_keys = ON");
 
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS event_screenshots (
-      event_id TEXT PRIMARY KEY,
-      event_title TEXT,
-      source_url TEXT,
-      screenshot BLOB NOT NULL,
-      mime_type TEXT NOT NULL DEFAULT 'image/png',
-      captured_at TEXT NOT NULL
-    );
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS event_screenshots (
+        event_id TEXT PRIMARY KEY,
+        event_title TEXT,
+        source_url TEXT,
+        screenshot BLOB NOT NULL,
+        mime_type TEXT NOT NULL DEFAULT 'image/png',
+        captured_at TEXT NOT NULL
+      );
 
-    CREATE INDEX IF NOT EXISTS idx_screenshot_captured_at
-    ON event_screenshots(captured_at);
-  `);
+      CREATE INDEX IF NOT EXISTS idx_screenshot_captured_at
+      ON event_screenshots(captured_at);
+    `);
 
-  saveScreenshotStatement = db.prepare(`
-    INSERT INTO event_screenshots (
-      event_id,
-      event_title,
-      source_url,
-      screenshot,
-      mime_type,
-      captured_at
-    )
-    VALUES (
-      @eventId,
-      @eventTitle,
-      @sourceUrl,
-      @screenshot,
-      @mimeType,
-      @capturedAt
-    )
-    ON CONFLICT(event_id)
-    DO UPDATE SET
-      event_title = excluded.event_title,
-      source_url = excluded.source_url,
-      screenshot = excluded.screenshot,
-      mime_type = excluded.mime_type,
-      captured_at = excluded.captured_at
-  `);
+    saveScreenshotStatement = db.prepare(`
+      INSERT INTO event_screenshots (
+        event_id,
+        event_title,
+        source_url,
+        screenshot,
+        mime_type,
+        captured_at
+      )
+      VALUES (
+        @eventId,
+        @eventTitle,
+        @sourceUrl,
+        @screenshot,
+        @mimeType,
+        @capturedAt
+      )
+      ON CONFLICT(event_id)
+      DO UPDATE SET
+        event_title = excluded.event_title,
+        source_url = excluded.source_url,
+        screenshot = excluded.screenshot,
+        mime_type = excluded.mime_type,
+        captured_at = excluded.captured_at
+    `);
 
-  getScreenshotStatement = db.prepare(`
-    SELECT screenshot, mime_type, event_title, captured_at
-    FROM event_screenshots
-    WHERE event_id = ?
-  `);
+    getScreenshotStatement = db.prepare(`
+      SELECT screenshot, mime_type, event_title, captured_at
+      FROM event_screenshots
+      WHERE event_id = ?
+    `);
 
-  deleteExpiredScreenshotsStatement = db.prepare(`
-    DELETE FROM event_screenshots
-    WHERE datetime(captured_at) < datetime('now', ?)
-  `);
-} catch (error) {
-  console.error("SQLite initialization failed:", error.message);
+    deleteExpiredScreenshotsStatement = db.prepare(`
+      DELETE FROM event_screenshots
+      WHERE datetime(captured_at) < datetime('now', ?)
+    `);
+  } catch (error) {
+    console.error("SQLite initialization failed:", error.message);
+  }
 }
 
 function cleanupScreenshotFolder(cutoffMs) {
-  if (!fs.existsSync(SCREENSHOTS_DIR)) {
+  if (IS_VERCEL || !fs.existsSync(SCREENSHOTS_DIR)) {
     return 0;
   }
 
@@ -160,6 +152,8 @@ function cleanupScreenshotFolder(cutoffMs) {
 }
 
 function cleanupOldScreenshots() {
+  if (IS_VERCEL) return;
+
   try {
     const modifier = `-${SCREENSHOT_RETENTION_DAYS} days`;
     const dbResult = deleteExpiredScreenshotsStatement
@@ -431,7 +425,7 @@ async function checkSingleRegistrationLink(rawUrl) {
   }
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 6000);
+  const timeoutId = setTimeout(() => controller.abort(), 5000);
 
   try {
     let response = await fetch(parsed.href, {
@@ -502,7 +496,7 @@ async function attachRegistrationLinkChecks(events, concurrency = 5) {
 }
 
 /* =========================================================
-   PAGE INTERACTION HELPERS
+   PAGE INTERACTION HELPERS (LOCAL PLAYWRIGHT)
 ========================================================= */
 
 async function clickVisibleTabCandidates(page) {
@@ -756,6 +750,194 @@ async function extractCards(page, pageUrl) {
 }
 
 /* =========================================================
+   LIGHTWEIGHT VERCEL HTML SCANNER
+========================================================= */
+
+function decodeHtmlEntities(text = "") {
+  return String(text)
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&#x27;/gi, "'");
+}
+
+function stripHtmlToText(htmlFragment = "") {
+  return decodeHtmlEntities(
+    String(htmlFragment)
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+  )
+    .replace(/\u00a0/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractFieldFromBlock(blockHtml, classPattern) {
+  const regex = new RegExp(
+    `<[^>]*class=["'][^"']*\\b(?:${classPattern})\\b[^"']*["'][^>]*>([\\s\\S]*?)<\\/[^>]+>`,
+    "i"
+  );
+  const match = blockHtml.match(regex);
+  return match ? stripHtmlToText(match[1]) : "";
+}
+
+function extractCardsFromHtml(html, pageUrl) {
+  const cardStarts = [];
+  const startRegex = /<([a-z0-9:-]+)\b[^>]*class=["'][^"']*\bevent-card\b[^"']*["'][^>]*>/gi;
+  let match;
+
+  while ((match = startRegex.exec(html)) !== null) {
+    cardStarts.push({
+      tagName: match[1].toLowerCase(),
+      startIndex: match.index,
+      openEndIndex: startRegex.lastIndex
+    });
+  }
+
+  return cardStarts.map((cardInfo, idx) => {
+    const nextStart = cardStarts[idx + 1]?.startIndex ?? html.length;
+    const blockHtml = html.slice(cardInfo.openEndIndex, nextStart);
+
+    const headingMatch = blockHtml.match(
+      /<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>/i
+    );
+    const title = headingMatch
+      ? stripHtmlToText(headingMatch[1]) || "Untitled event"
+      : "Untitled event";
+
+    const date = extractFieldFromBlock(
+      blockHtml,
+      "event-card__date|event-date|date"
+    );
+
+    const credit =
+      extractFieldFromBlock(
+        blockHtml,
+        "event-card__credits|event-credits|ce-credits|credit-text|credits"
+      ) || "Not available";
+
+    const venue =
+      extractFieldFromBlock(
+        blockHtml,
+        "event-card__venue|event-venue|event-location|venue|location"
+      ) || "Not available";
+
+    const description =
+      extractFieldFromBlock(
+        blockHtml,
+        "event-card__description|event-description|event-summary|card-text"
+      ) || "Not available";
+
+    const hrefMatch = blockHtml.match(/<a\b[^>]*href=["']([^"']+)["'][^>]*>/i);
+    const imgMatch = blockHtml.match(/<img\b[^>]*src=["']([^"']+)["'][^>]*>/i);
+
+    let registrationUrl = "";
+    if (hrefMatch?.[1]) {
+      try {
+        registrationUrl = new URL(decodeHtmlEntities(hrefMatch[1]), pageUrl).href;
+      } catch {
+        registrationUrl = decodeHtmlEntities(hrefMatch[1]);
+      }
+    }
+
+    let imageUrl = "";
+    if (imgMatch?.[1]) {
+      try {
+        imageUrl = new URL(decodeHtmlEntities(imgMatch[1]), pageUrl).href;
+      } catch {
+        imageUrl = decodeHtmlEntities(imgMatch[1]);
+      }
+    }
+
+    return {
+      index: idx + 1,
+      title,
+      date,
+      credit,
+      venue,
+      description,
+      tab: "",
+      category: "",
+      accordion: "",
+      pageLocation: "",
+      location: "",
+      registrationUrl,
+      imageUrl,
+      sourceUrl: pageUrl
+    };
+  });
+}
+
+async function scanPageOnVercel(pageUrl) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
+
+  try {
+    const response = await fetch(pageUrl, {
+      redirect: "follow",
+      signal: controller.signal,
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+      }
+    });
+
+    if (!response.ok) {
+      throw new Error(`Target page returned HTTP ${response.status}`);
+    }
+
+    const html = await response.text();
+    const events = extractCardsFromHtml(html, pageUrl);
+    const now = new Date();
+
+    const results = events.map(event => {
+      const parsed = parseEventEnd(event.date);
+      const isExpired = parsed.endIso
+        ? new Date(parsed.endIso) < now
+        : false;
+      const status = isExpired ? "expired" : "upcoming";
+      const reason =
+        parsed.reason ||
+        (isExpired ? "Event end time has passed" : "Event has not ended yet");
+
+      return {
+        ...event,
+        eventId: createEventId(event),
+        status,
+        statusReason: reason,
+        findings: reason ? [reason] : [],
+        eventEndUtc: parsed.endIso,
+        screenshotAvailable: false,
+        screenshotUrl: null,
+        screenshotError: "Screenshots are not stored in Vercel serverless mode."
+      };
+    });
+
+    await attachRegistrationLinkChecks(results);
+
+    return {
+      pageUrl,
+      scannedAt: now.toISOString(),
+      total: results.length,
+      expired: results.filter(x => x.status === "expired").length,
+      upcoming: results.filter(x => x.status === "upcoming").length,
+      events: results
+    };
+  } catch (error) {
+    if (error?.name === "AbortError") {
+      throw new Error("Fetching the target page timed out on Vercel.");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+/* =========================================================
    URL VALIDATION
 ========================================================= */
 
@@ -793,10 +975,12 @@ function validatePageUrl(pageUrl) {
 }
 
 /* =========================================================
-   SCREENSHOT CAPTURE AND DATABASE STORAGE
+   SCREENSHOT CAPTURE AND DATABASE STORAGE (LOCAL / NON-VERCEL)
 ========================================================= */
 
 async function captureExpiredCardScreenshots(page, events) {
+  if (IS_VERCEL) return;
+
   const totalCards = await page.locator(".event-card").count().catch(() => 0);
 
   for (const event of events) {
@@ -888,36 +1072,24 @@ async function captureExpiredCardScreenshots(page, events) {
 ========================================================= */
 
 async function scanPage(pageUrl) {
+  if (IS_VERCEL) {
+    return scanPageOnVercel(pageUrl);
+  }
+
   let browser;
 
   try {
-    if (IS_VERCEL) {
-      const { chromium, sparticuz } = await loadVercelChromium();
-      const executablePath = await sparticuz.executablePath();
-
-      browser = await chromium.launch({
-        args: [
-          ...sparticuz.args,
-          "--disable-blink-features=AutomationControlled",
-          "--no-sandbox",
-          "--disable-dev-shm-usage"
-        ],
-        executablePath,
-        headless: sparticuz.headless ?? true
-      });
-    } else {
-      if (!localPlaywright?.chromium) {
-        throw new Error("Local playwright package is not loaded.");
-      }
-
-      browser = await localPlaywright.chromium.launch({
-        headless: true,
-        args: [
-          "--disable-blink-features=AutomationControlled",
-          "--no-sandbox"
-        ]
-      });
+    if (!localPlaywright?.chromium) {
+      throw new Error("Local playwright package is not loaded.");
     }
+
+    browser = await localPlaywright.chromium.launch({
+      headless: true,
+      args: [
+        "--disable-blink-features=AutomationControlled",
+        "--no-sandbox"
+      ]
+    });
 
     const context = await browser.newContext({
       viewport: {
@@ -980,19 +1152,7 @@ async function scanPage(pageUrl) {
 
     await attachRegistrationLinkChecks(results);
     cleanupOldScreenshots();
-
-    if (!IS_VERCEL) {
-      await captureExpiredCardScreenshots(page, results);
-    } else {
-      for (const event of results) {
-        if (event.status === "expired") {
-          event.eventId = createEventId(event);
-          event.screenshotAvailable = false;
-          event.screenshotUrl = null;
-          event.screenshotError = "Screenshots are disabled in serverless mode on Vercel.";
-        }
-      }
-    }
+    await captureExpiredCardScreenshots(page, results);
 
     for (const event of results) {
       if (event.status === "expired") {
@@ -1169,7 +1329,7 @@ function hasSmtpConfig() {
 function getEmailTransporter() {
   if (!hasSmtpConfig()) {
     throw new Error(
-      "Email is not configured. Please add SMTP settings to your .env file."
+      "Email is not configured. Please add SMTP settings to your environment."
     );
   }
 
@@ -1275,10 +1435,14 @@ function validateSchedule(settings) {
 }
 
 /* =========================================================
-   SCHEDULE FILE STORAGE
+   SCHEDULE STORAGE
 ========================================================= */
 
 function saveScheduleToFile(settings) {
+  if (IS_VERCEL) {
+    return;
+  }
+
   fs.writeFileSync(
     SCHEDULE_FILE,
     JSON.stringify(settings, null, 2),
@@ -1287,7 +1451,7 @@ function saveScheduleToFile(settings) {
 }
 
 function loadScheduleFromFile() {
-  if (!fs.existsSync(SCHEDULE_FILE)) {
+  if (IS_VERCEL || !fs.existsSync(SCHEDULE_FILE)) {
     return null;
   }
 
@@ -1888,7 +2052,7 @@ async function emailScheduledReport(settings, results) {
 }
 
 /* =========================================================
-   SCHEDULED SCAN & CLEANUP CRONS
+   SCHEDULED SCAN & CLEANUP CRONS (LOCAL / NON-VERCEL)
 ========================================================= */
 
 async function runScheduledScan() {
@@ -2028,14 +2192,20 @@ app.get("/api/schedule", (req, res) => {
     return res.json({
       enabled: false,
       running: scheduledScanRunning,
-      schedule: null
+      schedule: null,
+      serverlessNote: IS_VERCEL
+        ? "Background cron timers do not run continuously on Vercel serverless."
+        : undefined
     });
   }
 
   return res.json({
     enabled: true,
     running: scheduledScanRunning,
-    schedule: savedSchedule
+    schedule: savedSchedule,
+    serverlessNote: IS_VERCEL
+      ? "Schedule saved in memory for the current Vercel instance; background cron timers do not run continuously on Vercel serverless."
+      : undefined
   });
 });
 
@@ -2094,13 +2264,16 @@ app.post("/api/schedule", async (req, res) => {
     activateSchedule(settings);
 
     const smtpWarning = !hasSmtpConfig()
-      ? " Note: SMTP settings are missing in .env, so scheduled emails will not send until configured."
+      ? " Note: SMTP settings are missing, so scheduled emails will not send until configured."
+      : "";
+    const vercelNote = IS_VERCEL
+      ? " Note: On Vercel serverless, background cron jobs do not run continuously when functions are idle."
       : "";
 
     return res.json({
       success: true,
       running: scheduledScanRunning,
-      message: `Your scheduled scan has been saved.${smtpWarning}`,
+      message: `Your scheduled scan has been saved.${smtpWarning}${vercelNote}`,
       schedule: savedSchedule
     });
   } catch (error) {
@@ -2122,7 +2295,7 @@ app.delete("/api/schedule", (req, res) => {
 
   savedSchedule = null;
 
-  if (fs.existsSync(SCHEDULE_FILE)) {
+  if (!IS_VERCEL && fs.existsSync(SCHEDULE_FILE)) {
     fs.unlinkSync(SCHEDULE_FILE);
   }
 
@@ -2134,10 +2307,12 @@ app.delete("/api/schedule", (req, res) => {
 });
 
 /* =========================================================
-   RESTORE SCHEDULE WHEN SERVER STARTS
+   RESTORE SCHEDULE WHEN SERVER STARTS (LOCAL / NON-VERCEL)
 ========================================================= */
 
 async function restoreSavedSchedule() {
+  if (IS_VERCEL) return;
+
   const rawSettings = loadScheduleFromFile();
 
   if (!rawSettings) return;
@@ -2227,9 +2402,7 @@ if (!IS_VERCEL) {
     );
   });
 } else {
-  console.log(
-    `Event Audit Tool initialized on Vercel (SQLite: ${DATABASE_FILE})`
-  );
+  console.log("Event Audit Tool initialized on Vercel");
 }
 
 module.exports = app;
@@ -2263,7 +2436,9 @@ function shutdown() {
         error.message
       );
     }
-    process.exit(0);
+    if (!IS_VERCEL) {
+      process.exit(0);
+    }
     return;
   }
 
