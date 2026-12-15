@@ -9,18 +9,33 @@ const cron = require("node-cron");
 const nodemailer = require("nodemailer");
 const ExcelJS = require("exceljs");
 const Database = require("better-sqlite3");
-const { chromium: playwrightCoreChromium } = require("playwright-core");
-const sparticuzChromium = require("@sparticuz/chromium");
 const { DateTime } = require("luxon");
 const chrono = require("chrono-node");
 
 const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
-const localPlaywright = !IS_VERCEL ? require("playwright") : null;
+const BASE_DIR = IS_VERCEL ? "/tmp" : __dirname;
+
+let playwrightCoreChromium = null;
+let sparticuzChromium = null;
+let localPlaywright = null;
+
+if (IS_VERCEL) {
+  try {
+    playwrightCoreChromium = require("playwright-core").chromium;
+    sparticuzChromium = require("@sparticuz/chromium");
+  } catch (err) {
+    console.error("Failed to load Vercel browser packages:", err.message);
+  }
+} else {
+  try {
+    localPlaywright = require("playwright");
+  } catch (err) {
+    console.error("Failed to load local playwright package:", err.message);
+  }
+}
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-
-const BASE_DIR = IS_VERCEL ? "/tmp" : __dirname;
 
 const DATA_DIR = path.join(BASE_DIR, "data");
 const SCREENSHOTS_DIR = path.join(DATA_DIR, "screenshots");
@@ -33,8 +48,12 @@ const SCREENSHOT_RETENTION_DAYS = Math.max(
 const SCREENSHOT_CLEANUP_CRON = process.env.SCREENSHOT_CLEANUP_CRON || "0 2 * * *";
 const DEFAULT_EVENT_TZ = process.env.DEFAULT_EVENT_TZ || "America/Chicago";
 
-fs.mkdirSync(DATA_DIR, { recursive: true });
-fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
+try {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
+} catch (err) {
+  console.error("Failed to create working directories:", err.message);
+}
 
 app.use(express.json({ limit: "1mb" }));
 app.use(express.static(path.join(__dirname, "public")));
@@ -870,6 +889,10 @@ async function scanPage(pageUrl) {
 
   try {
     if (IS_VERCEL) {
+      if (!playwrightCoreChromium || !sparticuzChromium) {
+        throw new Error("Vercel browser dependencies (playwright-core / @sparticuz/chromium) are not loaded.");
+      }
+
       if (typeof sparticuzChromium.setGraphicsMode === "function") {
         sparticuzChromium.setGraphicsMode(false);
       }
@@ -892,6 +915,10 @@ async function scanPage(pageUrl) {
         headless: true
       });
     } else {
+      if (!localPlaywright?.chromium) {
+        throw new Error("Local playwright package is not loaded.");
+      }
+
       browser = await localPlaywright.chromium.launch({
         headless: true,
         args: [
@@ -2165,7 +2192,24 @@ async function restoreSavedSchedule() {
 }
 
 startScreenshotCleanupCron();
-restoreSavedSchedule();
+restoreSavedSchedule().catch(err => {
+  console.error("Schedule restore error:", err.message);
+});
+
+/* =========================================================
+   EXPRESS ERROR HANDLER
+========================================================= */
+
+app.use((err, req, res, next) => {
+  console.error("Unhandled Express error:", err);
+  if (res.headersSent) {
+    return next(err);
+  }
+  return res.status(500).json({
+    error: "Internal Server Error",
+    details: err?.message || "Unexpected server error"
+  });
+});
 
 /* =========================================================
    SERVER START
