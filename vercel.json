@@ -3,23 +3,19 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/server.js"
+      "destination": "/api/index"
     },
     {
       "source": "/assets/(.*)",
-      "destination": "/server.js"
+      "destination": "/api/index"
     },
     {
       "source": "/favicon.ico",
-      "destination": "/server.js"
-    },
-    {
-      "source": "/(.*)",
-      "destination": "/server.js"
+      "destination": "/api/index"
     }
   ],
   "functions": {
-    "server.js": {
+    "api/index.js": {
       "maxDuration": 60
     }
   }
