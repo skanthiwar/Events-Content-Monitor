@@ -9,14 +9,17 @@ const cron = require("node-cron");
 const nodemailer = require("nodemailer");
 const ExcelJS = require("exceljs");
 const Database = require("better-sqlite3");
-const { chromium } = require("playwright");
+const { chromium: playwrightCoreChromium } = require("playwright-core");
+const sparticuzChromium = require("@sparticuz/chromium");
 const { DateTime } = require("luxon");
 const chrono = require("chrono-node");
+
+const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
+const localPlaywright = !IS_VERCEL ? require("playwright") : null;
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-const IS_VERCEL = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
 const BASE_DIR = IS_VERCEL ? "/tmp" : __dirname;
 
 const DATA_DIR = path.join(BASE_DIR, "data");
@@ -44,61 +47,69 @@ app.get("/favicon.ico", (req, res) => {
    SQLITE DATABASE & SCREENSHOT CLEANUP
 ========================================================= */
 
-const db = new Database(DATABASE_FILE);
+let db = null;
+let saveScreenshotStatement = null;
+let getScreenshotStatement = null;
+let deleteExpiredScreenshotsStatement = null;
 
-db.pragma("journal_mode = WAL");
-db.pragma("foreign_keys = ON");
+try {
+  db = new Database(DATABASE_FILE);
+  db.pragma("journal_mode = WAL");
+  db.pragma("foreign_keys = ON");
 
-db.exec(`
-  CREATE TABLE IF NOT EXISTS event_screenshots (
-    event_id TEXT PRIMARY KEY,
-    event_title TEXT,
-    source_url TEXT,
-    screenshot BLOB NOT NULL,
-    mime_type TEXT NOT NULL DEFAULT 'image/png',
-    captured_at TEXT NOT NULL
-  );
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS event_screenshots (
+      event_id TEXT PRIMARY KEY,
+      event_title TEXT,
+      source_url TEXT,
+      screenshot BLOB NOT NULL,
+      mime_type TEXT NOT NULL DEFAULT 'image/png',
+      captured_at TEXT NOT NULL
+    );
 
-  CREATE INDEX IF NOT EXISTS idx_screenshot_captured_at
-  ON event_screenshots(captured_at);
-`);
+    CREATE INDEX IF NOT EXISTS idx_screenshot_captured_at
+    ON event_screenshots(captured_at);
+  `);
 
-const saveScreenshotStatement = db.prepare(`
-  INSERT INTO event_screenshots (
-    event_id,
-    event_title,
-    source_url,
-    screenshot,
-    mime_type,
-    captured_at
-  )
-  VALUES (
-    @eventId,
-    @eventTitle,
-    @sourceUrl,
-    @screenshot,
-    @mimeType,
-    @capturedAt
-  )
-  ON CONFLICT(event_id)
-  DO UPDATE SET
-    event_title = excluded.event_title,
-    source_url = excluded.source_url,
-    screenshot = excluded.screenshot,
-    mime_type = excluded.mime_type,
-    captured_at = excluded.captured_at
-`);
+  saveScreenshotStatement = db.prepare(`
+    INSERT INTO event_screenshots (
+      event_id,
+      event_title,
+      source_url,
+      screenshot,
+      mime_type,
+      captured_at
+    )
+    VALUES (
+      @eventId,
+      @eventTitle,
+      @sourceUrl,
+      @screenshot,
+      @mimeType,
+      @capturedAt
+    )
+    ON CONFLICT(event_id)
+    DO UPDATE SET
+      event_title = excluded.event_title,
+      source_url = excluded.source_url,
+      screenshot = excluded.screenshot,
+      mime_type = excluded.mime_type,
+      captured_at = excluded.captured_at
+  `);
 
-const getScreenshotStatement = db.prepare(`
-  SELECT screenshot, mime_type, event_title, captured_at
-  FROM event_screenshots
-  WHERE event_id = ?
-`);
+  getScreenshotStatement = db.prepare(`
+    SELECT screenshot, mime_type, event_title, captured_at
+    FROM event_screenshots
+    WHERE event_id = ?
+  `);
 
-const deleteExpiredScreenshotsStatement = db.prepare(`
-  DELETE FROM event_screenshots
-  WHERE datetime(captured_at) < datetime('now', ?)
-`);
+  deleteExpiredScreenshotsStatement = db.prepare(`
+    DELETE FROM event_screenshots
+    WHERE datetime(captured_at) < datetime('now', ?)
+  `);
+} catch (error) {
+  console.error("SQLite initialization failed:", error.message);
+}
 
 function cleanupScreenshotFolder(cutoffMs) {
   if (!fs.existsSync(SCREENSHOTS_DIR)) {
@@ -129,7 +140,9 @@ function cleanupScreenshotFolder(cutoffMs) {
 function cleanupOldScreenshots() {
   try {
     const modifier = `-${SCREENSHOT_RETENTION_DAYS} days`;
-    const dbResult = deleteExpiredScreenshotsStatement.run(modifier);
+    const dbResult = deleteExpiredScreenshotsStatement
+      ? deleteExpiredScreenshotsStatement.run(modifier)
+      : { changes: 0 };
     const cutoffMs = Date.now() - SCREENSHOT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
     const deletedFiles = cleanupScreenshotFolder(cutoffMs);
 
@@ -168,14 +181,16 @@ function saveScreenshotToDatabase(event, screenshotBuffer) {
 
   const capturedAt = new Date().toISOString();
 
-  saveScreenshotStatement.run({
-    eventId: event.eventId,
-    eventTitle: event.title || "Untitled event",
-    sourceUrl: event.sourceUrl || "",
-    screenshot: screenshotBuffer,
-    mimeType: "image/png",
-    capturedAt
-  });
+  if (saveScreenshotStatement) {
+    saveScreenshotStatement.run({
+      eventId: event.eventId,
+      eventTitle: event.title || "Untitled event",
+      sourceUrl: event.sourceUrl || "",
+      screenshot: screenshotBuffer,
+      mimeType: "image/png",
+      capturedAt
+    });
+  }
 
   const screenshotUrl = `/api/screenshots/${encodeURIComponent(event.eventId)}`;
 
@@ -187,6 +202,7 @@ function saveScreenshotToDatabase(event, screenshotBuffer) {
 }
 
 function getScreenshotFromDatabase(eventId) {
+  if (!getScreenshotStatement) return null;
   return getScreenshotStatement.get(eventId);
 }
 
@@ -853,13 +869,37 @@ async function scanPage(pageUrl) {
   let browser;
 
   try {
-    browser = await chromium.launch({
-      headless: true,
-      args: [
-        "--disable-blink-features=AutomationControlled",
-        "--no-sandbox"
-      ]
-    });
+    if (IS_VERCEL) {
+      if (typeof sparticuzChromium.setGraphicsMode === "function") {
+        sparticuzChromium.setGraphicsMode(false);
+      }
+
+      const executablePath = await sparticuzChromium.executablePath();
+      const execDir = path.dirname(executablePath);
+      if (execDir) {
+        process.env.LD_LIBRARY_PATH = process.env.LD_LIBRARY_PATH
+          ? `${execDir}:${process.env.LD_LIBRARY_PATH}`
+          : execDir;
+      }
+
+      browser = await playwrightCoreChromium.launch({
+        args: [
+          ...sparticuzChromium.args,
+          "--disable-blink-features=AutomationControlled",
+          "--no-sandbox"
+        ],
+        executablePath,
+        headless: true
+      });
+    } else {
+      browser = await localPlaywright.chromium.launch({
+        headless: true,
+        args: [
+          "--disable-blink-features=AutomationControlled",
+          "--no-sandbox"
+        ]
+      });
+    }
 
     const context = await browser.newContext({
       viewport: {
@@ -1891,6 +1931,10 @@ async function runScheduledScan() {
 }
 
 function startScreenshotCleanupCron() {
+  if (IS_VERCEL) {
+    return;
+  }
+
   if (screenshotCleanupTask) {
     screenshotCleanupTask.stop();
     screenshotCleanupTask = null;
@@ -1926,7 +1970,7 @@ function activateSchedule(settings) {
 
   savedSchedule = settings;
 
-  if (!settings) return;
+  if (!settings || IS_VERCEL) return;
 
   const expression = getCronExpression(settings);
 
@@ -2127,15 +2171,25 @@ restoreSavedSchedule();
    SERVER START
 ========================================================= */
 
-const server = app.listen(PORT, () => {
-  console.log(
-    `Event Audit Tool running at http://localhost:${PORT}`
-  );
+let server = null;
 
+if (!IS_VERCEL) {
+  server = app.listen(PORT, () => {
+    console.log(
+      `Event Audit Tool running at http://localhost:${PORT}`
+    );
+
+    console.log(
+      `Screenshot database: ${DATABASE_FILE}`
+    );
+  });
+} else {
   console.log(
-    `Screenshot database: ${DATABASE_FILE}`
+    `Event Audit Tool initialized on Vercel (SQLite: ${DATABASE_FILE})`
   );
-});
+}
+
+module.exports = app;
 
 /* =========================================================
    CLEAN SHUTDOWN
@@ -2154,10 +2208,28 @@ function shutdown() {
     screenshotCleanupTask = null;
   }
 
+  if (!server) {
+    try {
+      if (db) {
+        db.close();
+        console.log("SQLite database connection closed.");
+      }
+    } catch (error) {
+      console.error(
+        "Database shutdown error:",
+        error.message
+      );
+    }
+    process.exit(0);
+    return;
+  }
+
   server.close(() => {
     try {
-      db.close();
-      console.log("SQLite database connection closed.");
+      if (db) {
+        db.close();
+        console.log("SQLite database connection closed.");
+      }
     } catch (error) {
       console.error(
         "Database shutdown error:",
