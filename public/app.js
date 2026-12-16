@@ -242,15 +242,27 @@ function parseRecipientEmails(rawValue) {
   return { valid, invalid };
 }
 
+const SCHEDULE_LOCK_BUTTON_HTML =
+  '<span aria-hidden="true">🔒</span> Scheduled audit running…';
+
+// True while THIS browser tab is running a manual audit. The periodic
+// schedule poll must not re-enable the button in the middle of it.
+let manualScanInProgress = false;
+
 function syncManualScanLock() {
   const locked = Boolean(scheduledScanRunning);
 
-  if (scanButton) {
+  if (scanButton && !manualScanInProgress) {
     scanButton.disabled = locked;
     scanButton.setAttribute("aria-disabled", String(locked));
+    scanButton.classList.toggle("is-schedule-locked", locked);
+    scanButton.innerHTML = locked ? SCHEDULE_LOCK_BUTTON_HTML : INITIAL_SCAN_BUTTON_HTML;
+    scanButton.title = locked
+      ? "A scheduled audit is running. Manual audits unlock when it finishes."
+      : "";
   }
 
-  if (pageUrlInput) {
+  if (pageUrlInput && !manualScanInProgress) {
     pageUrlInput.disabled = locked;
   }
 
@@ -2813,7 +2825,7 @@ async function pollLatestScheduledScan() {
 /* Manual scan (left panel) */
 
 scanButton?.addEventListener("click", async () => {
-  if (scheduledScanRunning) {
+  if (scheduledScanRunning || manualScanInProgress) {
     syncManualScanLock();
     return;
   }
@@ -2830,8 +2842,18 @@ scanButton?.addEventListener("click", async () => {
     return;
   }
 
+  // The periodic poll can be up to a few seconds old: ask the server now
+  // whether a scheduled audit has just started before starting a manual one.
+  scanButton.disabled = true;
+  await pollLatestScheduledScan();
+  if (scheduledScanRunning) {
+    return;
+  }
+
+  manualScanInProgress = true;
   scanButton.disabled = true;
   scanButton.textContent = "Scanning…";
+  if (pageUrlInput) pageUrlInput.disabled = true;
   clearAuditCompletionBanner();
   setScanningUiState(true);
 
@@ -2851,6 +2873,11 @@ scanButton?.addEventListener("click", async () => {
     });
 
     const data = await readJsonResponse(response);
+
+    if (response.status === 409) {
+      // The server says a scheduled audit is running: lock the button now.
+      scheduledScanRunning = true;
+    }
 
     if (!response.ok) {
       throw new Error(data.error || "The scan failed.");
@@ -2884,14 +2911,10 @@ scanButton?.addEventListener("click", async () => {
     }
   } finally {
     setScanningUiState(false);
-
-    if (!scheduledScanRunning) {
-      scanButton.disabled = false;
-      scanButton.innerHTML = INITIAL_SCAN_BUTTON_HTML;
-      if (pageUrlInput) pageUrlInput.disabled = false;
-    } else {
-      syncManualScanLock();
-    }
+    manualScanInProgress = false;
+    // Re-applies the lock if a scheduled audit started meanwhile,
+    // otherwise restores the normal "Run Event Audit" button.
+    syncManualScanLock();
   }
 });
 
@@ -3034,46 +3057,35 @@ scheduleEmail?.addEventListener("paste", event => {
   }
 });
 
-function setScheduleForm(schedule = {}) {
-  if (schedule.url && pageUrlInput) {
-    pageUrlInput.value = schedule.url;
+/**
+ * Puts every schedule field (and the page URL) back to the default written
+ * in index.html and clears the recipient list. Called on every page load so
+ * a refresh always starts with a clean form; the saved schedule itself is
+ * still shown in the status badge and summary message.
+ */
+function resetScheduleForm() {
+  if (pageUrlInput) {
+    pageUrlInput.value = pageUrlInput.defaultValue;
   }
 
-  const rawSource = Array.isArray(schedule.emails) && schedule.emails.length
-    ? schedule.emails
-    : schedule.email;
+  recipientChips = [];
+  renderEmailChips();
 
-  if (rawSource) {
-    setRecipientChipsFromList(rawSource);
+  if (scheduleEmail) {
+    scheduleEmail.value = "";
   }
 
-  if (schedule.frequency && scheduleFrequency) {
-    scheduleFrequency.value = schedule.frequency;
-  }
+  [scheduleFrequency, scheduleDayOfWeek, scheduleDayOfMonth, scheduleTimezone, scheduleFormat]
+    .forEach(select => {
+      if (!select || !select.options.length) return;
+      const defaultOption =
+        Array.from(select.options).find(option => option.defaultSelected) ||
+        select.options[0];
+      select.value = defaultOption.value;
+    });
 
-  if (schedule.dayOfWeek !== undefined && schedule.dayOfWeek !== null && scheduleDayOfWeek) {
-    scheduleDayOfWeek.value = String(schedule.dayOfWeek);
-  }
-
-  if (schedule.dayOfMonth !== undefined && schedule.dayOfMonth !== null && scheduleDayOfMonth) {
-    const clampedDay = Math.min(28, Math.max(1, Number(schedule.dayOfMonth) || 1));
-    scheduleDayOfMonth.value = String(clampedDay);
-  }
-
-  if (schedule.time && scheduleTime) {
-    scheduleTime.value = schedule.time;
-  }
-
-  if (schedule.timezone && scheduleTimezone) {
-    scheduleTimezone.value = schedule.timezone;
-  }
-
-  if (schedule.format && scheduleFormat) {
-    const normalized = normalizeReportFormatValue(schedule.format, "xlsx-tabs");
-    const optionExists = Array.from(scheduleFormat.options).some(
-      opt => opt.value === normalized
-    );
-    scheduleFormat.value = optionExists ? normalized : "xlsx-tabs";
+  if (scheduleTime) {
+    scheduleTime.value = scheduleTime.defaultValue || "09:00";
   }
 
   updateScheduleFields();
@@ -3088,11 +3100,10 @@ async function loadSchedule() {
       throw new Error(data.error || "Unable to load saved schedule.");
     }
 
-    const savedSchedule = data.schedule || data;
+    const savedSchedule = data.schedule || null;
 
-    if (savedSchedule && typeof savedSchedule === "object") {
-      setScheduleForm(savedSchedule);
-    }
+    // Always start from a clean form after a page load / refresh.
+    resetScheduleForm();
 
     const enabled = Boolean(
       data.enabled ?? (savedSchedule && savedSchedule.enabled)
@@ -3298,3 +3309,11 @@ scheduleFrequency?.addEventListener(
 updateScheduleFields();
 loadSchedule();
 setInterval(pollLatestScheduledScan, 5000);
+// Coming back with the browser's Back button can restore the old page from
+// cache (including typed values); reset the form in that case as well.
+window.addEventListener("pageshow", event => {
+  if (event.persisted) {
+    resetScheduleForm();
+    loadSchedule();
+  }
+});

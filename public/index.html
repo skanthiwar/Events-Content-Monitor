@@ -94,6 +94,7 @@
         <div class="url-row">
           <input
             id="pageUrl"
+            autocomplete="off"
             type="url"
             value="https://www.standardprocess.com/events"
             placeholder="https://example.com/events"
@@ -161,7 +162,7 @@
 
         <div class="schedule-field">
           <label for="scheduleFrequency">Audit frequency</label>
-          <select id="scheduleFrequency">
+          <select id="scheduleFrequency" autocomplete="off">
             <option value="daily">Daily</option>
             <option value="weekly">Weekly</option>
             <option value="monthly">Monthly</option>
@@ -170,7 +171,7 @@
 
         <div class="schedule-field" id="scheduleDayOfWeekField">
           <label for="scheduleDayOfWeek">Day of week</label>
-          <select id="scheduleDayOfWeek">
+          <select id="scheduleDayOfWeek" autocomplete="off">
             <option value="1">Monday</option>
             <option value="2">Tuesday</option>
             <option value="3">Wednesday</option>
@@ -183,7 +184,7 @@
 
         <div class="schedule-field" id="scheduleDayOfMonthField" hidden>
           <label for="scheduleDayOfMonth">Day of month</label>
-          <select id="scheduleDayOfMonth">
+          <select id="scheduleDayOfMonth" autocomplete="off">
             <option value="1">1st</option>
             <option value="2">2nd</option>
             <option value="3">3rd</option>
@@ -222,6 +223,7 @@
           <label for="scheduleTime">Audit time</label>
           <input
             id="scheduleTime"
+            autocomplete="off"
             type="time"
             value="09:00"
           />
@@ -229,7 +231,7 @@
 
         <div class="schedule-field">
           <label for="scheduleTimezone">Timezone</label>
-          <select id="scheduleTimezone">
+          <select id="scheduleTimezone" autocomplete="off">
             <option value="Asia/Kolkata" selected>
               India Standard Time (IST)
             </option>
@@ -243,7 +245,7 @@
 
         <div class="schedule-field">
           <label for="scheduleFormat">Report format</label>
-          <select id="scheduleFormat">
+          <select id="scheduleFormat" autocomplete="off">
             <option value="xlsx-tabs" selected>Excel - Split Tabs (.xlsx)</option>
             <option value="xlsx-single">Excel - Single Sheet (.xlsx)</option>
             <option value="csv">CSV (.csv)</option>
