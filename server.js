@@ -90,16 +90,53 @@ let supabaseSchemaReady = false;
 if (SUPABASE_DB_URL) {
   pgPool = new Pool({
     connectionString: normalizeDbUrl(SUPABASE_DB_URL),
-    max: IS_VERCEL ? 1 : 5,
-    idleTimeoutMillis: 10000,
+    // Fluid compute runs several requests in one instance (status polls,
+    // the trigger, the audit itself), so allow a few connections.
+    max: IS_VERCEL ? 3 : 5,
+    idleTimeoutMillis: IS_VERCEL ? 5000 : 10000,
     connectionTimeoutMillis: 10000,
     ssl: { rejectUnauthorized: false }
   });
+
+  // A pool error on an idle client must not crash the function.
+  pgPool.on("error", error => {
+    console.error("Postgres pool error (idle client):", error.message);
+  });
+
+  if (IS_VERCEL) {
+    // Vercel freezes the instance between requests; without this, idle
+    // connections go stale and the next query fails with
+    // "Connection terminated due to connection timeout".
+    try {
+      const { attachDatabasePool } = require("@vercel/functions");
+      attachDatabasePool(pgPool);
+    } catch (error) {
+      console.error("attachDatabasePool unavailable:", error.message);
+    }
+  }
+}
+
+const TRANSIENT_DB_ERROR =
+  /connection terminated|connection timeout|timeout exceeded when trying to connect|ECONNRESET|ETIMEDOUT|EPIPE|server closed the connection|Client has encountered a connection error/i;
+
+/**
+ * Runs a query on the pool, retrying once if the connection dropped
+ * (common on serverless after the instance was frozen).
+ */
+async function dbQuery(text, params) {
+  try {
+    return await pgPool.query(text, params);
+  } catch (error) {
+    if (!TRANSIENT_DB_ERROR.test(String(error?.message || ""))) throw error;
+    console.warn("Retrying database query after transient error:", error.message);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    return pgPool.query(text, params);
+  }
 }
 
 async function initSupabaseSchema() {
   if (!pgPool || supabaseSchemaReady) return;
-  await pgPool.query(`
+  await dbQuery(`
     CREATE TABLE IF NOT EXISTS monitor_state (
       state_key TEXT PRIMARY KEY,
       payload JSONB NOT NULL,
@@ -129,7 +166,7 @@ async function initSupabaseSchema() {
 async function claimScheduledOccurrence(occurrenceIso) {
   if (!pgPool) return true;
   await initSupabaseSchema();
-  const result = await pgPool.query(
+  const result = await dbQuery(
     `
       INSERT INTO monitor_state (state_key, payload, updated_at)
       VALUES ('scheduled_scan_claim', $1::jsonb, NOW())
@@ -147,7 +184,7 @@ async function claimScheduledOccurrence(occurrenceIso) {
 async function saveMonitorState(stateKey, payload) {
   if (!pgPool || !stateKey) return;
   await initSupabaseSchema();
-  await pgPool.query(
+  await dbQuery(
     `
       INSERT INTO monitor_state (state_key, payload, updated_at)
       VALUES ($1, $2::jsonb, NOW())
@@ -161,7 +198,7 @@ async function saveMonitorState(stateKey, payload) {
 async function loadMonitorState(stateKey) {
   if (!pgPool || !stateKey) return null;
   await initSupabaseSchema();
-  const res = await pgPool.query(
+  const res = await dbQuery(
     `SELECT payload FROM monitor_state WHERE state_key = $1`,
     [stateKey]
   );
@@ -171,7 +208,7 @@ async function loadMonitorState(stateKey) {
 async function deleteMonitorState(stateKey) {
   if (!pgPool || !stateKey) return;
   await initSupabaseSchema();
-  await pgPool.query(
+  await dbQuery(
     `DELETE FROM monitor_state WHERE state_key = $1`,
     [stateKey]
   );
@@ -281,7 +318,7 @@ async function cleanupOldScreenshots() {
     if (!pgPool) return;
     try {
       await initSupabaseSchema();
-      const result = await pgPool.query(
+      const result = await dbQuery(
         `DELETE FROM event_screenshots WHERE captured_at < NOW() - make_interval(days => $1)`,
         [SCREENSHOT_RETENTION_DAYS]
       );
@@ -314,7 +351,12 @@ async function cleanupOldScreenshots() {
   }
 }
 
-cleanupOldScreenshots();
+// Locally clean up once at start-up. On Vercel this would run on every cold
+// start and compete with the request for a database connection; there the
+// clean-up runs as part of each audit instead.
+if (!IS_VERCEL) {
+  cleanupOldScreenshots();
+}
 
 function createEventId(event) {
   const identity = [
@@ -344,7 +386,7 @@ async function saveScreenshotToDatabase(event, screenshotBuffer) {
       throw new Error("SUPABASE_DB_URL is not configured, so screenshots cannot be stored on Vercel.");
     }
     await initSupabaseSchema();
-    await pgPool.query(
+    await dbQuery(
       `
         INSERT INTO event_screenshots
           (event_id, event_title, source_url, screenshot, mime_type, captured_at)
@@ -388,7 +430,7 @@ async function getScreenshotFromDatabase(eventId) {
   if (USE_PG_SCREENSHOTS) {
     if (!pgPool) return null;
     await initSupabaseSchema();
-    const result = await pgPool.query(
+    const result = await dbQuery(
       `SELECT screenshot, mime_type, event_title, captured_at
        FROM event_screenshots WHERE event_id = $1`,
       [eventId]
@@ -416,7 +458,7 @@ async function findExistingScreenshots(eventIds) {
   if (USE_PG_SCREENSHOTS) {
     if (!pgPool) return found;
     await initSupabaseSchema();
-    const result = await pgPool.query(
+    const result = await dbQuery(
       `SELECT event_id, captured_at FROM event_screenshots WHERE event_id = ANY($1::text[])`,
       [eventIds]
     );
@@ -2369,6 +2411,27 @@ function getLatestOccurrence(schedule, now = DateTime.now()) {
   return null;
 }
 
+/**
+ * The first scheduled time strictly after `now` (Luxon DateTime), used to
+ * show "Next audit: ..." in the app.
+ */
+function getNextOccurrence(schedule, now = DateTime.now()) {
+  for (let days = 1; days <= 32; days++) {
+    const candidate = getLatestOccurrence(schedule, now.plus({ days }));
+    if (candidate && candidate > now) return candidate;
+  }
+  return null;
+}
+
+function getNextRunIso(schedule) {
+  if (!schedule) return null;
+  try {
+    return getNextOccurrence(schedule)?.toUTC().toISO() || null;
+  } catch {
+    return null;
+  }
+}
+
 let lastLocalClaim = null;
 
 async function claimOccurrence(occurrenceKey) {
@@ -2688,7 +2751,7 @@ app.get("/api/health", async (req, res) => {
   if (pgPool) {
     try {
       await initSupabaseSchema();
-      await pgPool.query("SELECT 1");
+      await dbQuery("SELECT 1");
       database.connected = true;
     } catch (error) {
       database.error = error.message;
@@ -2742,7 +2805,8 @@ app.get("/api/schedule", async (req, res) => {
   return res.json({
     enabled: Boolean(schedule),
     running,
-    schedule: schedule || null
+    schedule: schedule || null,
+    nextRunAt: getNextRunIso(schedule)
   });
 });
 
@@ -2838,7 +2902,8 @@ app.post("/api/schedule", async (req, res) => {
       success: true,
       running: await isScheduledScanRunning(),
       message: `Your scheduled scan has been saved.${smtpWarning}${cronWarning}`,
-      schedule: settings
+      schedule: settings,
+      nextRunAt: getNextRunIso(settings)
     });
   } catch (error) {
     return res.status(IS_VERCEL ? 500 : 400).json({

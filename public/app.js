@@ -130,6 +130,24 @@ function getOrdinalSuffix(day) {
   }
 }
 
+/** " Next audit: Wed, 23 Dec, 7:37 PM (starts within about a minute)." */
+function formatNextRun(nextRunIso, timeZone) {
+  if (!nextRunIso) return "";
+  try {
+    const label = new Date(nextRunIso).toLocaleString("en-IN", {
+      timeZone: timeZone || "Asia/Kolkata",
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      hour: "numeric",
+      minute: "2-digit"
+    });
+    return ` Next audit: ${label} (starts within about a minute of this time).`;
+  } catch {
+    return "";
+  }
+}
+
 function formatScheduleSummary(schedule) {
   if (!schedule) return "";
 
@@ -2842,7 +2860,7 @@ async function pollLatestScheduledScan() {
 
 // If no trigger has called the server recently, scheduled audits cannot
 // start on Vercel. Say so on screen instead of failing silently.
-const TRIGGER_STALE_MINUTES = 20;
+const TRIGGER_STALE_MINUTES = 10;
 
 function renderTriggerWarning(data) {
   const schedulePanel = scheduleMessage?.parentElement;
@@ -2877,7 +2895,7 @@ function renderTriggerWarning(data) {
     <div class="modern-email-toast-content">
       <div class="modern-email-toast-title">Scheduled audits are not being triggered</div>
       <div class="modern-email-toast-meta">
-        ${escapeHtml(lastText)} The schedule is saved, but no trigger (cron-job.org / GitHub Actions) has called the app in the last ${TRIGGER_STALE_MINUTES} minutes, so it will not run.
+        ${escapeHtml(lastText)} The schedule is saved, but the scheduler trigger (Supabase pg_cron job &quot;event-audit-trigger&quot;) has not called the app in the last ${TRIGGER_STALE_MINUTES} minutes, so it will not run.
       </div>
     </div>
   `;
@@ -3179,7 +3197,7 @@ async function loadSchedule() {
 
     if (enabled && savedSchedule) {
       showScheduleMessage(
-        `${formatScheduleSummary(savedSchedule)} Reports will be emailed after scheduled scans.`
+        `${formatScheduleSummary(savedSchedule)} Reports will be emailed after scheduled scans.${formatNextRun(data.nextRunAt, savedSchedule.timezone)}`
       );
     }
 
@@ -3307,7 +3325,7 @@ saveScheduleButton?.addEventListener("click", async () => {
 
     const activeSchedule = data.schedule || payload;
     showScheduleMessage(
-      `${formatScheduleSummary(activeSchedule)} Report will be emailed to ${savedList.join(", ")}.`
+      `${formatScheduleSummary(activeSchedule)} Report will be emailed to ${savedList.join(", ")}.${formatNextRun(data.nextRunAt, activeSchedule.timezone)}`
     );
 
     await pollLatestScheduledScan();
