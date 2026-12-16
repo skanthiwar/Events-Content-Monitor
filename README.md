@@ -1,70 +1,316 @@
-<<<<<<< HEAD
-# Event Audit Tool
+# Events Content Monitor
 
-A standalone Node.js + Playwright application for scanning event cards on a public webpage.
+A web tool that audits the event listings on an Events page (built for
+[standardprocess.com/events](https://www.standardprocess.com/events)). It finds
+**expired** and **upcoming** events, checks registration links, exports Excel/CSV
+reports, and runs **scheduled audits that email the report automatically**.
 
-## Requirements
+The tool is **read-only**: it never modifies, removes or updates anything on the
+website.
 
-- Node.js 20 or newer
-- VS Code
-- Internet access for the first-time dependency and browser installation
+- **Production:** https://events-content-monitor.vercel.app
+- **Health check:** https://events-content-monitor.vercel.app/api/health
 
-## Run locally
+---
 
-1. Open this folder in VS Code.
-2. Open Terminal > New Terminal.
-3. Install dependencies:
+## Contents
 
-   ```bash
-   npm install
-   ```
+1. [Features](#features)
+2. [How it works](#how-it-works)
+3. [Tech stack](#tech-stack)
+4. [Project structure](#project-structure)
+5. [Run locally](#run-locally)
+6. [Environment variables](#environment-variables)
+7. [Deploy to Vercel](#deploy-to-vercel)
+8. [Scheduler setup (Supabase pg_cron)](#scheduler-setup-supabase-pg_cron)
+9. [API reference](#api-reference)
+10. [Troubleshooting](#troubleshooting)
+11. [Known limitations](#known-limitations)
 
-4. Install the Playwright Chromium browser:
+---
 
-   ```bash
-   npx playwright install chromium
-   ```
+## Features
 
-5. Start the app:
+### Manual audit
+- Enter the Events page URL and click **Run Event Audit** (about 45–60 seconds).
+- Reads every event card: title, date/time, credits, venue, description,
+  registration link, image and its location on the page
+  (e.g. `EVENTS BY LOCATION / California`).
+- Marks each event **Expired** or **Upcoming** and lists findings: unreadable
+  dates, broken or blocked registration links, missing links.
+- Takes a **screenshot of each expired card** as evidence (kept for 30 days).
+- Results dashboard with totals, status filter, search and an event details window.
+- Export to **Excel (split tabs by page section)**, **Excel (single sheet)** or **CSV**.
 
-   ```bash
-   npm start
-   ```
+### Scheduled audits
+- **Daily, weekly or monthly** at a chosen time and timezone, to one or more
+  recipients, in the chosen report format.
+- Starts **within about a minute** of the scheduled time; the report is emailed
+  when the audit finishes (about 1 minute later).
+- Live status in the app:
+  - **Next audit: …** shows exactly when the next run starts.
+  - **Scheduled Audit In Progress…** while it runs.
+  - **Audit Done · Report Sent** or **Scheduled Audit Failed** (with the reason).
+  - A warning if the scheduler trigger has stopped calling the app.
+- **Run Event Audit is locked** while a scheduled audit is running.
+- Each scheduled time runs **only once**, even if the trigger fires more than once.
+- Refreshing the page resets the schedule form to its defaults and clears the
+  recipients; the active schedule stays visible in the status line.
 
-6. Open this address in your browser:
+### Date handling
+- Understands the formats used on the site, including time ranges with time zones
+  (`12:00 PM - 1:00 PM CT`) and multi-day ranges
+  (`Saturday, February 20, 2027 8:30 AM - 5:30PM to Sunday, February 21, 2027 …`,
+  which uses the end of the **last** day).
+- An event is expired only after its real end time in its own time zone
+  (default `America/Chicago`). Dates that cannot be parsed confidently are flagged
+  instead of guessed.
 
-   `http://localhost:3000`
+---
 
-7. Paste the Events page URL and select **Scan Now**.
+## How it works
 
-## What the first version does
+```
+User browser ──► Vercel (Express API + static frontend)
+                   ├─ Playwright + headless Chromium ──► Events page
+                   ├─ Supabase Postgres (schedule, run status, screenshots)
+                   └─ Nodemailer ──► SMTP ──► report email
 
-- Opens the supplied URL using Playwright.
-- Tries common tab controls and accordion controls.
-- Extracts `.event-card` elements.
-- Reads title, date, credit text, venue, description, registration link and a nearby hierarchy label.
-- Marks cards as Expired, Upcoming or Needs review.
-- Exports the results to CSV.
+Supabase pg_cron (every minute) ──pg_net──► /api/cron/scheduled-scan
+```
 
-## Important first-version limitations
+1. **Open the page in a real browser.** The Events site runs a JavaScript bot
+   challenge and then reloads itself, so a plain HTTP fetch only receives the
+   challenge page. The tool uses headless Chromium and waits until the event cards
+   are present and stable (no reload in progress).
+2. **Extract** all `.event-card` elements and their tab / section labels.
+3. **Classify** each event by its end time.
+4. **Check registration links**, once per unique URL (the page reuses about 30
+   links across about 519 cards), with a GET retry when a site rejects HEAD
+   requests or rate-limits.
+5. **Screenshot** expired cards and store them (SQLite locally, Supabase on Vercel).
+6. **Report:** show results on screen, or email an Excel/CSV attachment for
+   scheduled runs.
 
-The Events page may use custom OroCommerce widgets, nested tabs, lazy loading or custom accordion controls. The scanner includes common interaction patterns, but the first run against the live page is a discovery test. If some tabs or accordions are missed, we will tune the Playwright selectors to the actual rendered page structure.
+**Scheduled runs on Vercel.** Serverless functions only run while answering a
+request, so an in-process timer cannot work there. A Supabase `pg_cron` job calls
+`/api/cron/scheduled-scan` every minute. The endpoint:
 
-Date strings that cannot be confidently parsed are marked **Needs review** rather than guessed. The scanner is read-only and does not delete or update website content.
+1. checks the `CRON_SECRET` bearer token,
+2. loads the saved schedule from Supabase and works out whether a run is due,
+3. atomically claims that scheduled time in Postgres (no duplicate runs),
+4. answers immediately (`202`) and runs the audit in the background using
+   `waitUntil` from `@vercel/functions` (up to the 300 s function limit),
+5. records the result and emails the report.
+
+Locally, `node-cron` runs the schedule inside the server process.
+
+---
+
+## Tech stack
+
+| Layer | Technology |
+|---|---|
+| Frontend | HTML, CSS, vanilla JavaScript (no build step); ExcelJS 4.4 and SheetJS 0.18.5 from CDN for browser exports |
+| Backend | Node.js 24, Express 4 |
+| Page scanning | Playwright 1.65 (local); playwright-core 1.66 + @sparticuz/chromium 158 (Vercel) |
+| Dates | chrono-node, Luxon |
+| Database | Supabase Postgres via `pg` (transaction pooler, port 6543); better-sqlite3 locally for screenshots |
+| Serverless helpers | @vercel/functions (`waitUntil`, `attachDatabasePool`) |
+| Scheduler | Supabase `pg_cron` + `pg_net` + Vault (production); node-cron (local) |
+| Email | Nodemailer over SMTP |
+| Reports | ExcelJS (.xlsx), CSV |
+| Hosting | Vercel Hobby (free) with Fluid compute; automatic deploys from GitHub `main` |
+
+All services run on free tiers. The only external dependency is the SMTP mail server.
+
+---
 
 ## Project structure
 
 ```text
 event-audit-tool/
-  public/
-    index.html
-    styles.css
-    app.js
-  package.json
-  server.js
-  README.md
+├── api/
+│   └── index.js                 # Vercel entry point (exports the Express app)
+├── assets/                      # Logos / favicon
+├── public/
+│   ├── index.html               # UI
+│   ├── styles.css
+│   └── app.js                   # Frontend logic (audit, results, exports, schedule UI)
+├── .github/workflows/
+│   └── scheduled-audit-trigger.yml   # Backup trigger (GitHub Actions)
+├── server.js                    # Express API, scanner, scheduler, email, reports
+├── vercel.json                  # Routes, 300 s max duration, Chromium files, Fluid compute
+├── package.json
+└── README.md
 ```
-=======
-# Events-Content-Monitor
-Web application for auditing event listings on target Events pages, tracking upcoming vs. expired events, filtering and inspecting audit findings, exporting Excel/CSV reports, and running scheduled scans with email delivery.
->>>>>>> 1aa21a122c87b82f8327bc9e5ac18524cdabe488
+
+Local-only, not committed: `.env`, `data/` (SQLite database, local schedule file,
+screenshots).
+
+---
+
+## Run locally
+
+**Requirements:** Node.js 24 (22.17+ also works), internet access.
+
+```bash
+npm install
+npx playwright install chromium
+cp .env.example .env    # or create .env by hand (see below)
+npm start               # or: npm run dev  (restarts on file changes)
+```
+
+Open http://localhost:3000.
+
+- Without `SUPABASE_DB_URL`, the schedule is kept in `data/schedule.json` and runs
+  with `node-cron` while the server is running.
+- With `SUPABASE_DB_URL`, the local server reads and writes the **same schedule and
+  status as production**. Be careful: saving or disabling a schedule locally changes
+  the live one.
+
+---
+
+## Environment variables
+
+Set these in `.env` locally and in **Vercel → Settings → Environment Variables**
+(Production) for the deployed app. Redeploy after changing them in Vercel.
+
+| Variable | Required | Description |
+|---|---|---|
+| `SUPABASE_DB_URL` | Yes (Vercel) | Supabase **Transaction pooler** connection string (port `6543`), with the database password filled in. `POSTGRES_URL` or `DATABASE_URL` are also accepted. |
+| `CRON_SECRET` | Yes (Vercel) | Long random string. The trigger must send `Authorization: Bearer <CRON_SECRET>`. Generate one with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` |
+| `SMTP_HOST` | Yes | SMTP server host |
+| `SMTP_PORT` | Yes | Usually `587` (or `465` with `SMTP_SECURE=true`) |
+| `SMTP_SECURE` | Yes | `true` for port 465, otherwise `false` |
+| `SMTP_USER` | Yes | SMTP username |
+| `SMTP_PASS` | Yes | SMTP password |
+| `EMAIL_FROM` | Yes | Sender address shown on report emails |
+| `SCHEDULE_TIMEZONE` | No | Default schedule timezone (default `Asia/Kolkata`) |
+| `DEFAULT_EVENT_TZ` | No | Timezone for event dates without a zone (default `America/Chicago`) |
+| `SCREENSHOT_RETENTION_DAYS` | No | Screenshot retention (default `30`) |
+| `SCHEDULE_GRACE_MINUTES` | No | How late a trigger may arrive and still start a run (default `180`) |
+| `SCAN_TIME_BUDGET_MS` | No | Time budget for one audit (default `230000` on Vercel) |
+
+Notes:
+- Use the **database password** from Supabase (Project Settings → Database), not
+  your Supabase login password or API keys. Avoid `@ # / : ? %` in the password, or
+  URL-encode them.
+- Use the **pooler** connection string. The direct `db.<ref>.supabase.co:5432` host
+  is IPv6-only and usually cannot be reached from Vercel.
+
+---
+
+## Deploy to Vercel
+
+1. Import the GitHub repository into Vercel (no framework preset needed).
+2. Add the environment variables above for **Production**.
+3. Deploy. Every push to `main` deploys automatically.
+4. Open `/api/health`. It should return `"ok": true` with
+   `"database": { "connected": true }`.
+5. Set up the scheduler trigger (next section).
+
+`vercel.json` already sets the function `maxDuration` to 300 s (the Hobby
+maximum), enables Fluid compute and includes the Chromium binary files.
+
+If a push does not create a deployment, check Vercel → Settings → Git, or
+redeploy from the Vercel dashboard.
+
+---
+
+## Scheduler setup (Supabase pg_cron)
+
+Run once in **Supabase → SQL Editor**. Replace `<CRON_SECRET>` with the same value
+as in Vercel, and `<your-app>` with the production domain.
+
+```sql
+-- 1. Enable the extensions (free plan)
+create extension if not exists pg_cron with schema pg_catalog;
+create extension if not exists pg_net  with schema extensions;
+
+-- 2. Store the trigger secret encrypted in Vault
+select vault.create_secret('<CRON_SECRET>', 'event_audit_cron_secret',
+                           'Bearer token for the event audit trigger');
+
+-- 3. Call the app every minute
+select cron.schedule('event-audit-trigger', '* * * * *', $$
+  select net.http_get(
+    url := 'https://<your-app>.vercel.app/api/cron/scheduled-scan',
+    headers := jsonb_build_object(
+      'Authorization',
+      'Bearer ' || (select decrypted_secret from vault.decrypted_secrets
+                    where name = 'event_audit_cron_secret')
+    ),
+    timeout_milliseconds := 25000
+  );
+$$);
+
+-- 4. (Recommended) keep the job history small
+select cron.schedule('event-audit-purge-cron-history', '30 3 * * *',
+  $$delete from cron.job_run_details where end_time < now() - interval '7 days'$$);
+```
+
+Useful queries:
+
+```sql
+select jobid, jobname, schedule, active from cron.job;                       -- jobs
+select status, start_time from cron.job_run_details
+  order by start_time desc limit 10;                                          -- recent runs
+select status_code, content, created from net._http_response
+  order by created desc limit 10;                                             -- app responses
+```
+
+If `CRON_SECRET` is changed, update it in Vercel **and** in Vault:
+
+```sql
+select vault.update_secret(
+  (select id from vault.secrets where name = 'event_audit_cron_secret'),
+  '<NEW_CRON_SECRET>');
+```
+
+**Backup trigger:** `.github/workflows/scheduled-audit-trigger.yml` can call the
+same endpoint (repository secrets `APP_URL` and `CRON_SECRET`). GitHub often
+delays or skips scheduled workflows on quiet repositories, so it is only a backup.
+It can also be run manually from the Actions tab with **force** to run the saved
+schedule immediately.
+
+---
+
+## API reference
+
+| Method & path | Description |
+|---|---|
+| `POST /api/scan` | Run a manual audit. Body: `{ "url": "https://…" }`. Returns `409` while a scheduled audit is running. |
+| `GET /api/schedule` | Saved schedule, `enabled`, `running` and `nextRunAt`. |
+| `POST /api/schedule` | Save or replace the schedule (`url`, `emails`, `frequency`, `dayOfWeek`, `dayOfMonth`, `time`, `timezone`, `format`). |
+| `DELETE /api/schedule` | Disable the schedule. |
+| `GET /api/schedule/latest` | Latest scheduled run (`running` / `completed` / `failed`) and the last trigger check. Polled by the UI every 5 s. |
+| `GET /api/cron/scheduled-scan` | Trigger endpoint. Requires `Authorization: Bearer <CRON_SECRET>`. Runs the schedule if it is due and answers `202` immediately. `?wait=1` waits for the result; `?force=1` runs now even if not due. |
+| `GET /api/screenshots/:eventId` | PNG screenshot of an expired event card. |
+| `GET /api/health` | Configuration and database status (never returns secret values). |
+
+---
+
+## Troubleshooting
+
+| Symptom | Check / fix |
+|---|---|
+| "No database connection is configured on Vercel" | `SUPABASE_DB_URL` is missing or misnamed in Vercel, or the app was not redeployed. Check `/api/health`. |
+| `password authentication failed` | Wrong database password in the connection string. Reset it in Supabase → Project Settings → Database. |
+| "Scheduled audits are not being triggered" warning | The pg_cron job is missing or failing. Check `cron.job` and `net._http_response`. A `401` response means the Vault secret does not match `CRON_SECRET`. |
+| Schedule saved but nothing happens | A schedule saved after its time today runs at the **next** occurrence. The "Next audit" line shows when. |
+| Report email not received | Check Spam/Promotions. Vercel logs show `Email report sent successfully to …` when the SMTP server accepted it. |
+| "bot protection did not let the scanner through" | The site served only its challenge page. Retry; if it persists, ask the web team to allow the scanner. |
+| Old behaviour after a deploy | Use the main domain (not a `…-<hash>-…vercel.app` deployment URL) and press Ctrl+F5. |
+
+Logs: Vercel dashboard → project → **Logs**. Every audit logs a
+`Scan finished: {...}` line with timings.
+
+---
+
+## Known limitations
+
+- One saved schedule at a time (saving replaces it).
+- If the website tightens its bot protection, scans may be blocked.
+- Vercel Hobby limits each run to 300 s; an audit currently takes about 45–60 s.
+- First report emails may be filtered as spam.
