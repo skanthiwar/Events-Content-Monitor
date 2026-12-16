@@ -1,4 +1,5 @@
-# Free replacement for an always-on cron server.
+# Backup trigger. The main trigger is cron-job.org (see README / setup notes):
+# GitHub often delays or skips scheduled workflows on quiet repositories.
 #
 # Every 15 minutes this asks the Vercel app "is a scheduled audit due?".
 # The app reads the saved schedule from Supabase and only runs the scan
@@ -44,7 +45,7 @@ jobs:
           status=$(curl -sS -o response.json -w "%{http_code}" \
             --max-time 330 \
             -H "Authorization: Bearer $CRON_SECRET" \
-            "${APP_URL%/}/api/cron/scheduled-scan?force=$FORCE")
+            "${APP_URL%/}/api/cron/scheduled-scan?wait=1&force=$FORCE")
 
           echo "HTTP $status"
           cat response.json

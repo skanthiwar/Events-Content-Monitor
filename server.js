@@ -2530,10 +2530,33 @@ function activateSchedule(settings) {
 }
 
 /* =========================================================
-   CRON ENDPOINT (CALLED EVERY 15 MIN BY GITHUB ACTIONS ON VERCEL)
+   CRON ENDPOINT (CALLED EVERY FEW MINUTES BY AN EXTERNAL PINGER,
+   e.g. cron-job.org, or the GitHub Actions workflow)
    Runs the saved schedule only when it is due, and only once per
    scheduled time. Protected by the CRON_SECRET bearer token.
+
+   By default it answers immediately and runs the audit in the
+   background (Vercel keeps the function alive via waitUntil), because
+   free pingers give up after ~30s and an audit takes ~50s.
+   Add ?wait=1 to wait for the result instead.
 ========================================================= */
+
+let vercelWaitUntil = null;
+try {
+  ({ waitUntil: vercelWaitUntil } = require("@vercel/functions"));
+} catch {
+  vercelWaitUntil = null;
+}
+
+function runInBackground(promise) {
+  const safe = Promise.resolve(promise).catch(error =>
+    console.error("Background scheduled audit failed:", error)
+  );
+  if (IS_VERCEL && vercelWaitUntil) {
+    vercelWaitUntil(safe);
+  }
+  return safe;
+}
 
 function isAuthorizedCronRequest(req) {
   const secret = process.env.CRON_SECRET || "";
@@ -2541,6 +2564,15 @@ function isAuthorizedCronRequest(req) {
   const provided = Buffer.from(String(req.get("authorization") || ""));
   const expected = Buffer.from(`Bearer ${secret}`);
   return provided.length === expected.length && crypto.timingSafeEqual(provided, expected);
+}
+
+// Remember when the trigger last called us, so the UI can warn when
+// scheduled audits cannot run because nothing is triggering them.
+async function recordTriggerCheck(result) {
+  await saveMonitorState("scheduler_last_check", {
+    at: new Date().toISOString(),
+    ...result
+  }).catch(error => console.error("Could not record trigger check:", error.message));
 }
 
 app.all("/api/cron/scheduled-scan", async (req, res) => {
@@ -2554,16 +2586,23 @@ app.all("/api/cron/scheduled-scan", async (req, res) => {
     return res.status(401).json({ error: "Unauthorized." });
   }
 
+  const reply = async (status, body) => {
+    await recordTriggerCheck({ ran: Boolean(body.ran), reason: body.reason || body.status || body.error || null });
+    return res.status(status).json(body);
+  };
+
   try {
     assertStateStoreAvailable();
 
     const schedule = await loadSavedSchedule();
 
     if (!schedule) {
-      return res.json({ ran: false, reason: "No schedule is saved." });
+      return reply(200, { ran: false, reason: "No schedule is saved." });
     }
 
-    const force = ["1", "true", "yes"].includes(String(req.query.force || "").toLowerCase());
+    const flag = name => ["1", "true", "yes"].includes(String(req.query[name] || "").toLowerCase());
+    const force = flag("force");
+    const wait = flag("wait");
     const now = DateTime.now();
     const occurrence = getLatestOccurrence(schedule, now);
     let occurrenceKey;
@@ -2572,12 +2611,12 @@ app.all("/api/cron/scheduled-scan", async (req, res) => {
       occurrenceKey = `forced-${now.toUTC().toISO()}`;
     } else {
       if (!occurrence) {
-        return res.json({ ran: false, reason: "Could not work out the scheduled time." });
+        return reply(200, { ran: false, reason: "Could not work out the scheduled time." });
       }
 
       const savedAt = schedule.savedAt ? DateTime.fromISO(schedule.savedAt) : null;
       if (savedAt?.isValid && occurrence < savedAt) {
-        return res.json({
+        return reply(200, {
           ran: false,
           reason: "Not due yet: the schedule was saved after its most recent scheduled time."
         });
@@ -2585,7 +2624,7 @@ app.all("/api/cron/scheduled-scan", async (req, res) => {
 
       const minutesLate = now.diff(occurrence, "minutes").minutes;
       if (minutesLate > SCHEDULE_GRACE_MINUTES) {
-        return res.json({
+        return reply(200, {
           ran: false,
           reason: `Not due: the most recent scheduled time (${occurrence.toISO()}) was ${Math.round(minutesLate)} minutes ago.`
         });
@@ -2595,20 +2634,31 @@ app.all("/api/cron/scheduled-scan", async (req, res) => {
     }
 
     if (!(await claimOccurrence(occurrenceKey))) {
-      return res.json({
+      return reply(200, {
         ran: false,
         reason: `Already started for the scheduled time ${occurrenceKey}.`
       });
     }
 
-    const outcome = await runScheduledScan(schedule, {
+    const run = runScheduledScan(schedule, {
       occurrence: occurrenceKey,
       trigger: force ? "forced" : "cron"
     });
 
+    if (!wait) {
+      runInBackground(run);
+      return reply(202, {
+        ran: true,
+        status: "started",
+        scheduledFor: occurrenceKey,
+        note: "The audit is running in the background; the report is emailed when it finishes."
+      });
+    }
+
+    const outcome = await run;
     const failed = !outcome || outcome.status !== "completed";
 
-    return res.status(failed ? 500 : 200).json({
+    return reply(failed ? 500 : 200, {
       ran: true,
       status: outcome?.status || "skipped",
       error: outcome?.error,
@@ -2618,7 +2668,7 @@ app.all("/api/cron/scheduled-scan", async (req, res) => {
     });
   } catch (error) {
     console.error("Cron endpoint failed:", error);
-    return res.status(500).json({ error: error.message });
+    return reply(500, { ran: false, error: error.message });
   }
 });
 
@@ -2658,7 +2708,10 @@ app.get("/api/health", async (req, res) => {
       missing: smtpMissing
     },
     scheduledTrigger: {
-      cronSecretConfigured: Boolean(process.env.CRON_SECRET)
+      cronSecretConfigured: Boolean(process.env.CRON_SECRET),
+      lastCheck: database.connected
+        ? await loadMonitorState("scheduler_last_check").catch(() => null)
+        : null
     }
   };
 
@@ -2695,15 +2748,23 @@ app.get("/api/schedule", async (req, res) => {
 
 app.get("/api/schedule/latest", async (req, res) => {
   let latest = latestScheduledScan;
+  let lastTriggerCheck = null;
   try {
     latest = await loadLatestScheduledScan();
+    if (pgPool) {
+      lastTriggerCheck = await loadMonitorState("scheduler_last_check");
+    }
   } catch (err) {
     console.error("Failed to load latest scan from Supabase:", err.message);
   }
 
+  res.set("Cache-Control", "no-store");
   res.json({
     running: scheduledScanRunning || latest?.status === "running",
-    latest
+    latest,
+    // Only meaningful on Vercel, where an external pinger starts the runs.
+    triggerRequired: IS_VERCEL,
+    lastTriggerCheck
   });
 });
 

@@ -1175,6 +1175,46 @@ button:disabled {
   color: #991B1B;
 }
 
+/* Scheduled audit in progress */
+.modern-email-toast.is-running {
+  border-color: #BFD7F2;
+  background: linear-gradient(135deg, #F4F8FE 0%, #EAF2FC 100%);
+  box-shadow: 0 8px 24px rgba(29, 78, 137, 0.08);
+}
+
+.modern-email-toast.is-running .modern-email-toast-icon {
+  background: #1D4E89;
+  animation: scheduleRunningPulse 1.4s ease-in-out infinite;
+}
+
+.modern-email-toast.is-running .modern-email-toast-title {
+  color: #1D4E89;
+}
+
+@keyframes scheduleRunningPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+/* Trigger has not checked in: scheduled audits cannot start */
+.schedule-trigger-warning {
+  border-color: #F1D49A;
+  background: linear-gradient(135deg, #FFFBF1 0%, #FDF3DC 100%);
+  box-shadow: 0 8px 24px rgba(146, 96, 4, 0.08);
+}
+
+.schedule-trigger-warning .modern-email-toast-icon {
+  background: #B7791F;
+}
+
+.schedule-trigger-warning .modern-email-toast-title {
+  color: #8A5A06;
+}
+
+#scanButton.is-schedule-locked {
+  opacity: 0.7;
+}
+
 .modern-email-toast-meta {
   margin-top: 3px;
   font-size: clamp(12px, 0.2vw + 11.5px, 12.5px);

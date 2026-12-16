@@ -2769,9 +2769,25 @@ function renderModernEmailStatusCard(latest) {
   if (runKey === lastRenderedRunKey) return;
   lastRenderedRunKey = runKey;
 
-  schedulePanel.querySelectorAll(".modern-email-toast").forEach(el => el.remove());
+  schedulePanel
+    .querySelectorAll(".modern-email-toast:not(.schedule-trigger-warning)")
+    .forEach(el => el.remove());
 
-  if (latest.status === "completed" && latest.emailSent) {
+  if (latest.status === "running") {
+    const card = document.createElement("div");
+    card.className = "modern-email-toast is-running";
+    card.setAttribute("role", "status");
+    card.innerHTML = `
+      <div class="modern-email-toast-icon" aria-hidden="true">⟳</div>
+      <div class="modern-email-toast-content">
+        <div class="modern-email-toast-title">Scheduled Audit In Progress…</div>
+        <div class="modern-email-toast-meta">
+          Started ${escapeHtml(formatDate(latest.startedAt))} · The report will be emailed when it finishes (about 1 minute). Manual audits are locked until then.
+        </div>
+      </div>
+    `;
+    schedulePanel.appendChild(card);
+  } else if (latest.status === "completed" && latest.emailSent) {
     const recipientsText = Array.isArray(latest.recipients) && latest.recipients.length
       ? latest.recipients.join(", ")
       : "configured recipients";
@@ -2817,9 +2833,54 @@ async function pollLatestScheduledScan() {
     if (data.latest) {
       renderModernEmailStatusCard(data.latest);
     }
+
+    renderTriggerWarning(data);
   } catch {
     // Ignore transient polling errors
   }
+}
+
+// If no trigger has called the server recently, scheduled audits cannot
+// start on Vercel. Say so on screen instead of failing silently.
+const TRIGGER_STALE_MINUTES = 20;
+
+function renderTriggerWarning(data) {
+  const schedulePanel = scheduleMessage?.parentElement;
+  if (!schedulePanel) return;
+
+  const lastCheckAt = data?.lastTriggerCheck?.at ? Date.parse(data.lastTriggerCheck.at) : NaN;
+  const minutesSince = Number.isFinite(lastCheckAt) ? (Date.now() - lastCheckAt) / 60000 : Infinity;
+  const showWarning = Boolean(
+    data?.triggerRequired && scheduleIsActive && minutesSince > TRIGGER_STALE_MINUTES
+  );
+
+  let warning = schedulePanel.querySelector(".schedule-trigger-warning");
+
+  if (!showWarning) {
+    warning?.remove();
+    return;
+  }
+
+  const lastText = Number.isFinite(lastCheckAt)
+    ? `Last check: ${formatDate(new Date(lastCheckAt).toISOString())}.`
+    : "The scheduler trigger has never checked in.";
+
+  if (!warning) {
+    warning = document.createElement("div");
+    warning.className = "modern-email-toast schedule-trigger-warning";
+    warning.setAttribute("role", "alert");
+    schedulePanel.appendChild(warning);
+  }
+
+  warning.innerHTML = `
+    <div class="modern-email-toast-icon" aria-hidden="true">!</div>
+    <div class="modern-email-toast-content">
+      <div class="modern-email-toast-title">Scheduled audits are not being triggered</div>
+      <div class="modern-email-toast-meta">
+        ${escapeHtml(lastText)} The schedule is saved, but no trigger (cron-job.org / GitHub Actions) has called the app in the last ${TRIGGER_STALE_MINUTES} minutes, so it will not run.
+      </div>
+    </div>
+  `;
 }
 
 /* Manual scan (left panel) */
