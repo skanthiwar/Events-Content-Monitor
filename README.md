@@ -39,8 +39,19 @@ website.
 - Marks each event **Expired** or **Upcoming** and lists findings: unreadable
   dates, broken or blocked registration links, missing links.
 - Takes a **screenshot of each expired card** as evidence (kept for 30 days).
-- Results dashboard with totals, status filter, search and an event details window.
-- Export to **Excel (split tabs by page section)**, **Excel (single sheet)** or **CSV**.
+- Results dashboard with totals (events, expired, upcoming, **new cards found**),
+  status filter, search and an event details window. Click **New Cards Found** to
+  show only the cards that were not in the previous audit. Broken registration
+  links show as an alert above the list (only when there are any), with the list
+  of broken links and the reason for each.
+- Export to **Excel (Summary + split tabs by page section)**, **Excel (single
+  sheet)** or **CSV**. The file is built on the server, so the download is the
+  same as the file attached to the scheduled email:
+  - **Summary** tab: audit details, results, changes since the last audit, and
+    lists of new cards, removed cards, broken links (with reasons) and expired cards.
+  - Every event row has **Change Since Last Audit** (New card, Newly expired,
+    Link broke, Link fixed) and **Registration Link Check** (OK, Broken + reason,
+    Not checked + why). New cards are highlighted blue, expired and broken red.
 
 ### Scheduled audits
 - **Daily, weekly or monthly** at a chosen time and timezone, to one or more
@@ -59,7 +70,7 @@ website.
 
 ### Audit history and changes
 - Every manual and scheduled audit is saved (latest 30, in Supabase; SQLite locally).
-- **Recent Audits** lists them with totals, link issues and what changed; **View**
+- **Recent Audits** lists them with totals and what changed; **View**
   opens any past report in the dashboard. The **Latest audit** card shows the most
   recent one at a glance.
 - Each audit is compared with the previous audit of the same page:
@@ -71,10 +82,11 @@ website.
   not load fully.
 
 ### Report email
-- Summary in the email body: totals, registration link issues, changes since the
-  last audit (with examples), and an **Open Full Report in the App** button that
-  opens that exact audit.
-- The Excel/CSV report is still attached.
+- Summary in the email body: totals (including **new cards**), broken
+  registration links, changes since the last audit, lists of new cards, broken
+  links (with reasons) and expired listings, the actions needed, and an **Open
+  Full Report in the App** button that opens that exact audit.
+- The Excel/CSV report is attached (same file as **Export Report** in the app).
 
 ### Sign-in and recipients
 - With `APP_PASSWORD` set, the app asks for the team password. Sessions last
@@ -136,7 +148,7 @@ Locally, `node-cron` runs the schedule inside the server process.
 
 | Layer | Technology |
 |---|---|
-| Frontend | HTML, CSS, vanilla JavaScript (no build step); ExcelJS 4.4 and SheetJS 0.18.5 from CDN for browser exports |
+| Frontend | HTML, CSS, vanilla JavaScript (no build step) |
 | Backend | Node.js 24, Express 4 |
 | Page scanning | Playwright 1.65 (local); playwright-core 1.66 + @sparticuz/chromium 158 (Vercel) |
 | Dates | chrono-node, Luxon |
@@ -319,6 +331,8 @@ schedule immediately.
 | `GET /api/screenshots/:eventId` | PNG screenshot of an expired event card. |
 | `GET /api/history` | Latest audits (summary, newest first). |
 | `GET /api/history/:id` | Full report of one audit, including its changes. |
+| `GET /api/history/:id/export?format=&tz=` | Download the report of a saved audit (`xlsx-tabs`, `xlsx-single` or `csv`), the same file as the email attachment. |
+| `POST /api/export` | Same, for results that are not in the history (body: `results`, `format`, `tz`). |
 | `POST /api/login` / `POST /api/logout` / `GET /api/session` | Sign in, sign out, sign-in status. |
 | `GET /api/health` | Configuration and database status (never returns secret values). |
 

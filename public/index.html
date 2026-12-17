@@ -45,6 +45,10 @@
 
     <!-- Introduction -->
     <section class="intro">
+      <span class="intro-orb intro-orb-a" aria-hidden="true"></span>
+      <span class="intro-orb intro-orb-b" aria-hidden="true"></span>
+      <span class="intro-orb intro-orb-c" aria-hidden="true"></span>
+      <span class="intro-grid" aria-hidden="true"></span>
       <div class="intro-content">
         <div class="intro-label">
           <span class="intro-label-dot"></span>
@@ -71,9 +75,16 @@
       </div>
 
       <div class="intro-visual" aria-hidden="true">
-        <div class="intro-icon">
-          <span class="intro-icon-symbol">⌕</span>
-          <span class="intro-icon-circle"></span>
+        <div class="intro-scan">
+          <div class="intro-scan-head">
+            <span>Audit preview</span>
+            <span class="intro-scan-live">Live</span>
+          </div>
+          <div class="intro-scan-row"><i></i><b class="is-ok">Upcoming</b></div>
+          <div class="intro-scan-row"><i></i><b class="is-new">New</b></div>
+          <div class="intro-scan-row"><i></i><b class="is-warn">Expired</b></div>
+          <div class="intro-scan-row"><i></i><b class="is-ok">Link OK</b></div>
+          <span class="intro-scan-beam"></span>
         </div>
         <span class="intro-visual-caption">EVENT CONTENT AUDIT</span>
       </div>
@@ -255,7 +266,7 @@
         <div class="schedule-field">
           <label for="scheduleFormat">Report format</label>
           <select id="scheduleFormat" autocomplete="off">
-            <option value="xlsx-tabs" selected>Excel - Split Tabs (.xlsx)</option>
+            <option value="xlsx-tabs" selected>Excel - Summary + Split Tabs (.xlsx)</option>
             <option value="xlsx-single">Excel - Single Sheet (.xlsx)</option>
             <option value="csv">CSV (.csv)</option>
           </select>
@@ -320,7 +331,7 @@
 
         <div class="export-controls">
           <select id="exportFormat" aria-label="Select export format">
-            <option value="xlsx-tabs" selected>Excel - Split Tabs (Expired / Upcoming)</option>
+            <option value="xlsx-tabs" selected>Excel - Summary + Split Tabs (.xlsx)</option>
             <option value="xlsx-single">Excel - Single Sheet (.xlsx)</option>
             <option value="csv">CSV (.csv)</option>
           </select>
@@ -353,9 +364,9 @@
           <strong id="upcomingCount">0</strong>
         </article>
 
-        <article class="stat-card link-stat">
-          <span>Link Issues</span>
-          <strong id="linkIssueCount">0</strong>
+        <article class="stat-card new-stat" title="Event cards that were not in the previous audit">
+          <span>New Cards Found</span>
+          <strong id="newCardCount">0</strong>
         </article>
 
       </div>
@@ -404,8 +415,6 @@
 
   </main>
 
-  <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script src="/app.js"></script>
 
 </body>

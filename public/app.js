@@ -84,8 +84,8 @@ const CHANGE_TAG_LABELS = {
 const CHANGE_TYPE_INFO = [
   { type: "newlyExpired", tag: "newly-expired", label: "Newly expired", tone: "bad" },
   { type: "linksBroken", tag: "link-broken", label: "Links broke", tone: "bad" },
-  { type: "newEvents", tag: "new", label: "New events", tone: "good" },
-  { type: "removedEvents", tag: null, label: "Removed events", tone: "neutral" },
+  { type: "newEvents", tag: "new", label: "New cards", tone: "good" },
+  { type: "removedEvents", tag: null, label: "Removed cards", tone: "neutral" },
   { type: "linksFixed", tag: "link-fixed", label: "Links fixed", tone: "good" }
 ];
 
@@ -891,44 +891,46 @@ function addResultsUiStyles() {
       color: #07663F !important;
     }
 
-    .results-section .stat-card.link-stat {
-      background: linear-gradient(155deg, #FFFBF2 0%, #FBEFD6 100%) !important;
-      border-color: #E3C48C !important;
+    .results-section .stat-card.new-stat {
+      background: linear-gradient(155deg, #F4F8FE 0%, #E2EDFB 100%) !important;
+      border-color: #A9C4EA !important;
     }
 
-    .results-section .stat-card.link-stat strong {
-      color: #A96716 !important;
+    .results-section .stat-card.new-stat::after {
+      background: #1F5FA8 !important;
     }
 
-    .results-section .stat-card.link-stat.is-clickable {
-      cursor: pointer;
-      transition: transform 0.18s ease, box-shadow 0.18s ease;
+    .results-section .stat-card.new-stat strong {
+      color: #1F5FA8 !important;
     }
 
-    .results-section .stat-card.link-stat.is-clickable:hover,
-    .results-section .stat-card.link-stat.is-clickable:focus-visible {
-      transform: translateY(-2px);
-      box-shadow: 0 10px 24px rgba(169, 103, 22, 0.16) !important;
-      outline: none;
-    }
-
-    .results-section .stat-card.link-stat .link-stat-hint {
-      display: none;
+    .results-section .stat-card .stat-hint {
+      display: block;
       margin-top: 4px;
       font-size: 12px;
+      font-style: normal;
       font-weight: 700;
       line-height: 1.3;
-      color: #A96716 !important;
-      font-style: normal;
+      color: #59708F !important;
     }
 
-    .results-section .stat-card.link-stat.is-clickable .link-stat-hint {
-      display: block;
+    .results-section .stat-card.new-stat.is-clickable {
+      cursor: pointer;
     }
 
-    .results-section .stat-card.link-stat.is-active {
-      border-color: #A96716 !important;
-      box-shadow: 0 0 0 2px rgba(169, 103, 22, 0.28) !important;
+    .results-section .stat-card.new-stat.is-clickable .stat-hint {
+      color: #1F5FA8 !important;
+    }
+
+    .results-section .stat-card.new-stat.is-clickable:hover,
+    .results-section .stat-card.new-stat.is-clickable:focus-visible {
+      outline: none;
+      box-shadow: 0 12px 26px rgba(31, 95, 168, 0.18) !important;
+    }
+
+    .results-section .stat-card.new-stat.is-active {
+      border-color: #1F5FA8 !important;
+      box-shadow: 0 0 0 2px rgba(31, 95, 168, 0.28) !important;
     }
 
     .results-section .filter-row {
@@ -2397,7 +2399,8 @@ function renderEvents(animateCards = false) {
     });
 
   renderLinkIssueSummary(linkIssuesOnly && !activeChangeTag);
-  syncLinkStatCard();
+  syncLinkIssueAlert();
+  syncNewStatCard();
 
   if (!events.length) {
     eventList.innerHTML =
@@ -2609,378 +2612,85 @@ function renderAuditCompletionBanner(data) {
   scanPanel.appendChild(banner);
 }
 
-/* CSV and Excel export */
+/* CSV and Excel export: the server builds the file, so the download is
+   identical to the report attached to the scheduled email. */
 
-function csvCell(value) {
-  return `"${String(value ?? "").replace(/"/g, '""')}"`;
-}
-
-function getExportData() {
-  const headers = [
-    "Status",
-    "Title",
-    "Date",
-    "Description",
-    "Venue",
-    "CE Credit",
-    "Tab",
-    "Accordion",
-    "Page Location",
-    "Audit Findings",
-    "Registration URL",
-    "Page URL",
-    "Screenshot URL",
-    "Screenshot Status"
-  ];
-
-  const rows = latestResults.map(event => {
-    const screenshotUrl = getEventScreenshotUrl(event);
-    const status = event.status === "expired" ? "expired" : "upcoming";
-
-    return [
-      status,
-      event.title,
-      event.date,
-      event.description,
-      event.venue,
-      event.credit,
-      cleanDisplay(event.tab),
-      cleanDisplay(event.accordion),
-      getActualPageLocation(event),
-      getAuditFindings(event).join(" | "),
-      event.registrationUrl,
-      event.sourceUrl,
-      screenshotUrl,
-      screenshotUrl ? "Available" : "Unavailable"
-    ];
-  });
-
-  return { headers, rows };
-}
-
-function sanitizeClientSheetName(rawName, usedNames = new Set()) {
-  const cleaned = String(rawName || "General Events")
-    .replace(/[\\/?*[\]:]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 31) || "General Events";
-
-  let candidate = cleaned;
-  let counter = 2;
-
-  while (usedNames.has(candidate.toLowerCase())) {
-    const suffix = ` (${counter})`;
-    candidate = `${cleaned.slice(0, Math.max(1, 31 - suffix.length))}${suffix}`;
-    counter++;
+function getExportTimezone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  } catch {
+    return "";
   }
-
-  usedNames.add(candidate.toLowerCase());
-  return candidate;
 }
 
-function getClientSplitGroupKey(event) {
-  const key = cleanDisplay(
-    event.tab ||
-    event.category ||
-    getActualPageLocation(event) ||
-    "General Events"
-  );
-  return key || "General Events";
-}
-
-function populateClientStyledExcelSheet(worksheet, headers, eventRows, labelText) {
-  const colors = {
-    greenPrimary: "FF00573D",
-    greenDark: "FF084726",
-    greenSoft: "FFEDF4EF",
-    greenBorder: "FFC5D1C8",
-    zebraRow: "FFF7F9F7",
-    white: "FFFFFFFF",
-    textDark: "FF303B35",
-    expiredBg: "FFFBEEEC",
-    expiredText: "FF9D3029",
-    expiredBorder: "FFE5BDB6",
-    upcomingBg: "FFEAF4EC",
-    upcomingText: "FF17633D"
-  };
-
-  worksheet.views = [{ state: "frozen", ySplit: 4 }];
-
-  worksheet.mergeCells("A1:N1");
-  const banner = worksheet.getCell("A1");
-  banner.value = `STANDARD PROCESS · EVENTS CONTENT MONITOR — ${labelText}`;
-  banner.font = { name: "Calibri", size: 12, bold: true, color: { argb: colors.white } };
-  banner.fill = { type: "pattern", pattern: "solid", fgColor: { argb: colors.greenDark } };
-  banner.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
-  worksheet.getRow(1).height = 26;
-
-  const expiredTotal = eventRows.filter(r => String(r[0]).toLowerCase() === "expired").length;
-  worksheet.mergeCells("A2:N2");
-  const sub = worksheet.getCell("A2");
-  sub.value = `Total Rows: ${eventRows.length}   |   Expired (Highlighted): ${expiredTotal}`;
-  sub.font = {
-    name: "Calibri",
-    size: 10,
-    bold: true,
-    color: { argb: expiredTotal > 0 ? colors.expiredText : colors.greenPrimary }
-  };
-  sub.fill = {
-    type: "pattern",
-    pattern: "solid",
-    fgColor: { argb: expiredTotal > 0 ? colors.expiredBg : colors.greenSoft }
-  };
-  sub.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
-  worksheet.getRow(2).height = 21;
-
-  worksheet.getRow(3).height = 6;
-
-  const headerRow = worksheet.getRow(4);
-  headerRow.height = 25;
-  headers.forEach((h, idx) => {
-    const cell = headerRow.getCell(idx + 1);
-    cell.value = h;
-    cell.font = { name: "Calibri", size: 11, bold: true, color: { argb: colors.white } };
-    cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: colors.greenPrimary } };
-    cell.alignment = { vertical: "middle", horizontal: idx === 0 ? "center" : "left", wrapText: true };
-    cell.border = {
-      top: { style: "thin", color: { argb: colors.greenDark } },
-      bottom: { style: "medium", color: { argb: colors.greenDark } },
-      left: { style: "thin", color: { argb: colors.greenSoft } },
-      right: { style: "thin", color: { argb: colors.greenSoft } }
-    };
-  });
-
-  eventRows.forEach((rowVals, rIdx) => {
-    const row = worksheet.getRow(5 + rIdx);
-    const statusLower = String(rowVals[0] || "").toLowerCase();
-    const isExpired = statusLower === "expired";
-    const isUpcoming = !isExpired;
-
-    let baseFill = rIdx % 2 === 1 ? colors.zebraRow : colors.white;
-    let borderArgb = colors.greenBorder;
-    if (isExpired) {
-      baseFill = colors.expiredBg;
-      borderArgb = colors.expiredBorder;
-    }
-
-    rowVals.forEach((val, cIdx) => {
-      const cell = row.getCell(cIdx + 1);
-      cell.value = val ?? "";
-
-      let fg = colors.textDark;
-      let bold = false;
-      let fillArgb = baseFill;
-
-      if (cIdx === 0) {
-        bold = true;
-        if (isExpired) {
-          fg = colors.expiredText;
-          fillArgb = colors.expiredBg;
-        } else if (isUpcoming) {
-          fg = colors.upcomingText;
-          fillArgb = colors.upcomingBg;
-        }
-      } else if (isExpired && (cIdx === 1 || cIdx === 2 || cIdx === 9)) {
-        fg = colors.expiredText;
-        bold = cIdx === 1;
-      }
-
-      cell.font = { name: "Calibri", size: 10.5, bold, color: { argb: fg } };
-      cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: fillArgb } };
-      cell.alignment = { vertical: "top", horizontal: cIdx === 0 ? "center" : "left", wrapText: true };
-      cell.border = {
-        top: { style: "thin", color: { argb: borderArgb } },
-        bottom: { style: "thin", color: { argb: borderArgb } },
-        left: { style: "thin", color: { argb: borderArgb } },
-        right: { style: "thin", color: { argb: borderArgb } }
-      };
-    });
-
-    row.height = String(rowVals[3] || "").length > 140 ? 40 : 24;
-  });
-
-  worksheet.autoFilter = `A4:N${Math.max(4, 4 + eventRows.length)}`;
-
-  const widths = [14, 34, 24, 46, 28, 18, 22, 24, 34, 36, 36, 36, 40, 18];
-  headers.forEach((h, idx) => {
-    const maxLen = eventRows.reduce(
-      (acc, r) => Math.max(acc, Math.min(46, String(r[idx] ?? "").split("\n")[0].length)),
-      h.length
-    );
-    worksheet.getColumn(idx + 1).width = Math.max(widths[idx] || 18, Math.min(46, maxLen + 4));
-  });
-}
-
-function buildStyledSheet(sheetLib, headers, rows, columnWidths) {
-  const worksheet = sheetLib.utils.aoa_to_sheet([
-    headers,
-    ...rows
-  ]);
-
-  worksheet["!cols"] = columnWidths;
-
-  if (worksheet["!ref"]) {
-    worksheet["!autofilter"] = {
-      ref: worksheet["!ref"]
-    };
-  }
-
-  return worksheet;
-}
-
-function exportCsv(headers, rows, fileName) {
-  const csv = [headers, ...rows]
-    .map(row => row.map(csvCell).join(","))
-    .join("\r\n");
-
-  const blob = new Blob(
-    ["\uFEFF" + csv],
-    { type: "text/csv;charset=utf-8;" }
-  );
-
-  const downloadUrl = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-
-  link.href = downloadUrl;
-  link.download = `${fileName}.csv`;
-
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-
-  setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
-}
-
-async function exportExcel(headers, rows, fileName, isMultiTab = true) {
-  if (window.ExcelJS && window.ExcelJS.Workbook) {
-    const workbook = new window.ExcelJS.Workbook();
-    workbook.creator = "Standard Process Events Content Monitor";
-
-    if (!isMultiTab) {
-      const sheet = workbook.addWorksheet("Events Audit");
-      populateClientStyledExcelSheet(sheet, headers, rows, "ALL EVENTS (SINGLE TAB)");
-    } else {
-      const usedNames = new Set();
-      const overview = workbook.addWorksheet(sanitizeClientSheetName("Overview", usedNames));
-      populateClientStyledExcelSheet(overview, headers, rows, "OVERVIEW (ALL EVENTS)");
-
-      const groups = new Map();
-      latestResults.forEach((ev, idx) => {
-        const row = rows[idx];
-        if (!row) return;
-        const key = getClientSplitGroupKey(ev);
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(row);
-      });
-
-      for (const [groupName, groupRows] of groups.entries()) {
-        const tabName = sanitizeClientSheetName(groupName, usedNames);
-        const tabSheet = workbook.addWorksheet(tabName);
-        populateClientStyledExcelSheet(tabSheet, headers, groupRows, groupName.toUpperCase());
-      }
-    }
-
-    const buffer = await workbook.xlsx.writeBuffer();
-    const blob = new Blob(
-      [buffer],
-      { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }
-    );
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${fileName}.xlsx`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    return;
-  }
-
-  const sheetLib = window.XLSX;
-  if (!sheetLib) {
-    throw new Error(
-      "Excel export library is unavailable. Please refresh the page and try again."
-    );
-  }
-
-  const columnWidths = [
-    { wch: 14 }, { wch: 35 }, { wch: 25 }, { wch: 50 }, { wch: 30 },
-    { wch: 18 }, { wch: 25 }, { wch: 30 }, { wch: 45 }, { wch: 45 },
-    { wch: 45 }, { wch: 45 }, { wch: 55 }, { wch: 20 }
-  ];
-
-  const workbook = sheetLib.utils.book_new();
-
-  if (isMultiTab) {
-    const usedNames = new Set();
-    sheetLib.utils.book_append_sheet(
-      workbook,
-      buildStyledSheet(sheetLib, headers, rows, columnWidths),
-      sanitizeClientSheetName("Overview", usedNames)
-    );
-
-    const groups = new Map();
-    latestResults.forEach((ev, idx) => {
-      const row = rows[idx];
-      if (!row) return;
-      const key = getClientSplitGroupKey(ev);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(row);
-    });
-
-    for (const [groupName, groupRows] of groups.entries()) {
-      sheetLib.utils.book_append_sheet(
-        workbook,
-        buildStyledSheet(sheetLib, headers, groupRows, columnWidths),
-        sanitizeClientSheetName(groupName, usedNames)
-      );
-    }
-  } else {
-    sheetLib.utils.book_append_sheet(
-      workbook,
-      buildStyledSheet(sheetLib, headers, rows, columnWidths),
-      "Events Audit"
-    );
-  }
-
-  sheetLib.writeFile(workbook, `${fileName}.xlsx`);
+function getDownloadName(response, fallback) {
+  const header = response.headers.get("X-Report-Filename") || "";
+  if (header) return header;
+  const disposition = response.headers.get("Content-Disposition") || "";
+  const match = disposition.match(/filename="?([^";]+)"?/i);
+  return match ? match[1] : fallback;
 }
 
 async function exportResults() {
   if (!latestResults.length) {
     if (scanMessage) {
-      scanMessage.textContent =
-        "There are no event records to export.";
-
+      scanMessage.textContent = "There are no event records to export.";
       scanMessage.className = "scan-message error";
     }
     return;
   }
 
-  const { headers, rows } = getExportData();
-
-  const fileName =
-    `event-audit-${new Date().toISOString().slice(0, 10)}`;
-
-  const selectedFormat = normalizeReportFormatValue(
+  const format = normalizeReportFormatValue(
     exportFormat ? exportFormat.value : "xlsx-tabs",
     "xlsx-tabs"
   );
+  const tz = getExportTimezone();
+  const runId = currentAuditData?.runId;
+  const originalLabel = exportButton ? exportButton.innerHTML : "";
+
+  if (exportButton) {
+    exportButton.disabled = true;
+    exportButton.classList.add("is-exporting");
+    exportButton.textContent = "Preparing…";
+  }
 
   try {
-    if (selectedFormat === "xlsx-tabs") {
-      await exportExcel(headers, rows, fileName, true);
-    } else if (selectedFormat === "xlsx-single") {
-      await exportExcel(headers, rows, fileName, false);
-    } else {
-      exportCsv(headers, rows, fileName);
+    const response = runId
+      ? await fetch(`/api/history/${encodeURIComponent(runId)}/export?format=${encodeURIComponent(format)}&tz=${encodeURIComponent(tz)}`)
+      : await fetch("/api/export", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ format, tz, results: { ...(currentAuditData || {}), events: latestResults } })
+        });
+
+    if (!response.ok) {
+      let message = "Unable to export the audit results.";
+      try {
+        message = (await response.json()).error || message;
+      } catch {}
+      throw new Error(message);
     }
+
+    const blob = await response.blob();
+    const fallbackName = `event-audit-${new Date().toISOString().slice(0, 10)}.${format === "csv" ? "csv" : "xlsx"}`;
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = getDownloadName(response, fallbackName);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   } catch (error) {
     if (scanMessage) {
-      scanMessage.textContent =
-        error.message || "Unable to export the audit results.";
-
+      scanMessage.textContent = error.message || "Unable to export the audit results.";
       scanMessage.className = "scan-message error";
+    }
+  } finally {
+    if (exportButton) {
+      exportButton.disabled = false;
+      exportButton.classList.remove("is-exporting");
+      exportButton.innerHTML = originalLabel;
     }
   }
 }
@@ -3006,9 +2716,14 @@ function updateDashboardCounts(data, fallbackUrl = "") {
   animateCounterValue(expiredEl, expiredValue);
   animateCounterValue(upcomingEl, upcomingValue);
 
-  const linkIssueEl = document.getElementById("linkIssueCount");
-  if (linkIssueEl) {
-    animateCounterValue(linkIssueEl, data.linkIssues ?? latestResults.filter(hasLinkIssue).length);
+  const newCardEl = document.getElementById("newCardCount");
+  if (newCardEl) {
+    const changes = data.changes;
+    if (!changes || changes.firstAudit) {
+      newCardEl.textContent = "—";
+    } else {
+      animateCounterValue(newCardEl, latestResults.filter(event => getChangeTags(event).includes("new")).length);
+    }
   }
 
   if (reviewEl) {
@@ -3315,6 +3030,7 @@ function renderChangesPanel(changes) {
 }
 
 function syncChangeChips() {
+  syncNewStatCard();
   document.querySelectorAll("#changesPanel [data-change-tag]").forEach(chip => {
     const active = chip.dataset.changeTag === activeChangeTag;
     chip.classList.toggle("is-active", active);
@@ -3665,33 +3381,100 @@ scanButton?.addEventListener("click", async () => {
   }
 });
 
-/* "Link Issues" stat card: click to list only the cards with a broken link */
+/* "New Cards Found" stat card: click to list only the new cards */
 
-function syncLinkStatCard() {
-  const card = document.querySelector(".stat-card.link-stat");
+function syncNewStatCard() {
+  const card = document.querySelector(".stat-card.new-stat");
   if (!card) return;
-  const count = latestResults.filter(hasLinkIssue).length;
-  if (!count && linkIssuesOnly) linkIssuesOnly = false;
+  const changes = currentAuditData?.changes;
+  const firstAudit = !changes || changes.firstAudit;
+  const count = firstAudit ? 0 : latestResults.filter(event => getChangeTags(event).includes("new")).length;
+  const active = activeChangeTag === "new";
+
   card.classList.toggle("is-clickable", count > 0);
-  card.classList.toggle("is-active", linkIssuesOnly);
-  let hint = card.querySelector(".link-stat-hint");
+  card.classList.toggle("is-active", active);
+
+  let hint = card.querySelector(".stat-hint");
   if (!hint) {
     hint = document.createElement("em");
-    hint.className = "link-stat-hint";
+    hint.className = "stat-hint";
     card.appendChild(hint);
   }
-  hint.textContent = linkIssuesOnly ? "Show all events ✕" : "View list →";
+  hint.textContent = firstAudit
+    ? "First audit: nothing to compare yet"
+    : count > 0
+      ? (active ? "Show all events ✕" : "View new cards →")
+      : "No new cards since last audit";
+
   if (count > 0) {
     card.setAttribute("role", "button");
     card.setAttribute("tabindex", "0");
-    card.setAttribute("aria-pressed", String(linkIssuesOnly));
-    card.title = linkIssuesOnly ? "Show all events" : "Show only events with link issues";
+    card.setAttribute("aria-pressed", String(active));
   } else {
     card.removeAttribute("role");
     card.removeAttribute("tabindex");
     card.removeAttribute("aria-pressed");
-    card.removeAttribute("title");
   }
+}
+
+function toggleNewCardsOnly() {
+  if (!latestResults.some(event => getChangeTags(event).includes("new"))) return;
+  activeChangeTag = activeChangeTag === "new" ? null : "new";
+  linkIssuesOnly = false;
+  if (statusFilter) statusFilter.value = "all";
+  renderEvents(false);
+  syncChangeChips();
+  if (activeChangeTag) {
+    document.querySelector(".filter-row")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+}
+
+(function setupNewStatCard() {
+  const card = document.querySelector(".stat-card.new-stat");
+  if (!card) return;
+  card.addEventListener("click", toggleNewCardsOnly);
+  card.addEventListener("keydown", event => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      toggleNewCardsOnly();
+    }
+  });
+})();
+
+/* Broken registration links: a small alert, shown only when there are any */
+
+function syncLinkIssueAlert() {
+  const count = latestResults.filter(hasLinkIssue).length;
+  let alert = document.getElementById("linkIssueAlert");
+
+  if (!count) {
+    linkIssuesOnly = false;
+    alert?.remove();
+    return;
+  }
+
+  if (!alert) {
+    alert = document.createElement("div");
+    alert.id = "linkIssueAlert";
+    alert.className = "link-issue-alert";
+    alert.setAttribute("role", "status");
+    const filterRow = document.querySelector(".results-section .filter-row");
+    filterRow?.parentElement?.insertBefore(alert, filterRow);
+    alert.addEventListener("click", event => {
+      if (event.target.closest("[data-link-issues-toggle]")) toggleLinkIssuesOnly();
+    });
+  }
+
+  alert.innerHTML = `
+    <span class="link-issue-alert-icon" aria-hidden="true">!</span>
+    <span class="link-issue-alert-text">
+      <strong>${count} broken registration link${count === 1 ? "" : "s"}</strong>
+      <span>found on the event cards.</span>
+    </span>
+    <button type="button" class="link-issue-alert-button" data-link-issues-toggle aria-pressed="${linkIssuesOnly}">
+      ${linkIssuesOnly ? "Show all events" : "View list"}
+    </button>
+  `;
 }
 
 function toggleLinkIssuesOnly() {
@@ -3705,18 +3488,6 @@ function toggleLinkIssuesOnly() {
     document.getElementById("linkIssueSummary")?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 }
-
-(function setupLinkStatCard() {
-  const card = document.querySelector(".stat-card.link-stat");
-  if (!card) return;
-  card.addEventListener("click", toggleLinkIssuesOnly);
-  card.addEventListener("keydown", event => {
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      toggleLinkIssuesOnly();
-    }
-  });
-})();
 
 statusFilter?.addEventListener("change", () => {
   activeChangeTag = null;
