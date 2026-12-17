@@ -3981,3 +3981,35 @@ window.addEventListener("pageshow", event => {
     loadSchedule();
   }
 });
+
+/* Recent Audits: when the list reaches its last (or first) audit,
+   hand the same scroll straight to the page instead of getting stuck. */
+(function enableHistoryScrollHandoff() {
+  function attach() {
+    const list = document.getElementById("historyList");
+    if (!list || list.dataset.scrollHandoff) return;
+    list.dataset.scrollHandoff = "1";
+
+    list.addEventListener("wheel", event => {
+      if (event.ctrlKey || event.deltaY === 0) return;     // ignore zoom / sideways scroll
+      if (list.scrollHeight <= list.clientHeight) return;  // no inner scroll, page scrolls normally
+
+      const atTop = list.scrollTop <= 0;
+      const atBottom = list.scrollTop + list.clientHeight >= list.scrollHeight - 1;
+      const goingDown = event.deltaY > 0;
+
+      if ((goingDown && atBottom) || (!goingDown && atTop)) {
+        event.preventDefault();
+        // deltaMode 1 = lines, 2 = pages; convert to pixels
+        const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerHeight : 1;
+        window.scrollBy({ top: event.deltaY * unit, left: 0 });
+      }
+    }, { passive: false });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", attach);
+  } else {
+    attach();
+  }
+})();
