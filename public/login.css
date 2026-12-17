@@ -278,6 +278,16 @@ body {
   color: #ffcf86;
 }
 
+.row-status.new {
+  background: rgba(120, 175, 240, 0.22);
+  color: #cfe3fb;
+}
+
+.row-status.gone {
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.78);
+}
+
 .preview-stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

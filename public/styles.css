@@ -31,7 +31,7 @@
   --blue: #00573D;
 
   --font-heading: "Ivypresto Headline", Georgia, serif;
-  --font-body: "Owners Text", Arial, sans-serif;
+  --font-body: "Owners Text", "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
 
   --radius: 16px;
   --radius-small: 10px;
@@ -2960,27 +2960,111 @@ a:focus-visible {
 }
 
 .last-audit-stats span {
-  padding: 5px 11px;
+  padding: 5px 12px;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--surface);
-  color: var(--muted);
+  color: #24382D;
   font-size: 13px;
+  font-weight: 600;
 }
 
 .last-audit-stats strong {
   color: var(--green-dark);
+  font-size: 14px;
+  font-weight: 800;
   font-variant-numeric: tabular-nums;
+}
+
+.last-audit-stats .is-bad {
+  border-color: #EBCDC8;
+  background: #FFF6F5;
 }
 
 .last-audit-stats .is-bad strong {
   color: var(--red);
 }
 
+.last-audit-stats .is-new {
+  border-color: #C5D8F0;
+  background: #F1F6FD;
+  color: #1F4F86;
+}
+
+.last-audit-stats .is-new strong {
+  color: #1F5FA8;
+}
+
 .last-audit-changes {
-  margin: 10px 0 0;
-  color: var(--muted);
+  margin: 12px 0 0;
+  color: #24382D;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.last-audit-changes span {
+  color: var(--green-dark);
+  font-weight: 800;
+}
+
+.last-audit-note {
+  margin: 8px 0 0;
+  color: #3D5045;
   font-size: 13px;
+}
+
+.last-audit-new {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid #C5D8F0;
+  border-left: 3px solid #1F5FA8;
+  border-radius: 10px;
+  background: #F6F9FE;
+}
+
+.last-audit-new-title {
+  margin: 0 0 6px;
+  color: #1F5FA8;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+}
+
+.last-audit-new ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 7px;
+}
+
+.last-audit-new li {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.last-audit-new li strong {
+  color: #16261D;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.last-audit-new li span {
+  color: #1F4F86;
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.last-audit-more {
+  margin: 8px 0 0;
+  color: #1F4F86;
+  font-size: 12.5px;
+  font-weight: 700;
 }
 
 /* History panel */
@@ -3207,9 +3291,9 @@ a:focus-visible {
 }
 
 .change-chip span {
-  color: var(--muted);
-  font-size: 12.5px;
-  font-weight: 600;
+  color: #24382D;
+  font-size: 13px;
+  font-weight: 700;
 }
 
 .change-chip.is-bad strong {
@@ -3221,7 +3305,7 @@ a:focus-visible {
 }
 
 .change-chip.is-neutral strong {
-  color: var(--subtle);
+  color: #3D5045;
 }
 
 .change-chip:hover:not(:disabled),
@@ -3236,12 +3320,16 @@ a:focus-visible {
   box-shadow: inset 0 0 0 1px var(--green);
 }
 
-.change-chip.is-empty {
-  opacity: 0.55;
+/* Zero counts stay readable: quieter background, not faded text */
+.change-chip.is-empty,
+.change-chip:disabled {
+  opacity: 1;
+  cursor: default;
+  background: #F7F9F8;
 }
 
-.change-chip:disabled {
-  cursor: default;
+.change-chip.is-empty strong {
+  color: #5A6B61;
 }
 
 .changes-warning {
@@ -3992,6 +4080,11 @@ html:not(.auth-pending) .app-shell > :nth-child(6) { animation-delay: 240ms; }
   color: #FFDDAA;
 }
 
+.intro-scan-row b.is-gone {
+  background: rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.82);
+}
+
 .intro-scan-beam {
   position: absolute;
   left: 8px;
@@ -4054,4 +4147,21 @@ html:not(.auth-pending) .app-shell > :nth-child(6) { animation-delay: 240ms; }
   .results-section .stat-card:hover {
     transform: none;
   }
+}
+
+
+/* Stat cards: keep the decorative sheen inside each card and under the text */
+.results-section .stat-card::before {
+  z-index: 0;
+}
+
+.results-section .stat-card > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* "N changes" badge keeps its own width when the heading stacks on phones */
+.changes-head > :not(div) {
+  align-self: flex-start;
+  width: fit-content;
 }

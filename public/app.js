@@ -586,7 +586,6 @@ function addResultsUiStyles() {
         radial-gradient(circle at 50% 100%, rgba(217, 152, 40, 0.08), transparent 42%),
         linear-gradient(180deg, #EBF5EE 0%, #F4F9F5 48%, #EAF3EC 100%) !important;
       color: #16261D !important;
-      font-family: inherit;
     }
 
     .topbar {
@@ -809,18 +808,18 @@ function addResultsUiStyles() {
 
     .results-heading h2 {
       margin: 0 !important;
-      color: #043625 !important;
-      font-weight: 600 !important;
-      font-size: clamp(20px, 2.2vw, 24px);
+      color: #032B1E !important;
+      font-weight: 700 !important;
+      font-size: clamp(22px, 2.4vw, 27px);
       line-height: 1.25;
       letter-spacing: -0.015em;
     }
 
     .results-heading .muted {
       margin: 0 !important;
-      color: #394C41 !important;
-      font-weight: 500;
-      font-size: 13px;
+      color: #1F3328 !important;
+      font-weight: 600;
+      font-size: 13.5px;
       line-height: 1.4;
       overflow-wrap: anywhere;
     }
@@ -842,7 +841,7 @@ function addResultsUiStyles() {
     }
 
     .results-section .stat-card {
-      position: static !important;
+      position: relative !important;
       height: auto !important;
       min-height: 0 !important;
       padding: 13px 15px !important;
@@ -856,20 +855,21 @@ function addResultsUiStyles() {
 
     .results-section .stat-card > span {
       display: block;
-      margin-bottom: 4px;
-      color: #2E4237 !important;
-      font-size: 11.5px !important;
-      font-weight: 700 !important;
-      letter-spacing: 0.025em;
+      margin-bottom: 6px;
+      color: #1B2E24 !important;
+      font-size: 12.5px !important;
+      font-weight: 800 !important;
+      letter-spacing: 0.04em;
       text-transform: uppercase;
     }
 
     .results-section .stat-card strong {
       display: block;
-      color: #043625 !important;
-      font-size: clamp(20px, 2.4vw, 26px) !important;
-      line-height: 1.15 !important;
-      font-weight: 700 !important;
+      color: #032B1E !important;
+      font-family: var(--font-body);
+      font-size: clamp(24px, 2.6vw, 30px) !important;
+      line-height: 1.1 !important;
+      font-weight: 800 !important;
       font-variant-numeric: tabular-nums;
     }
 
@@ -1378,11 +1378,11 @@ function addResultsUiStyles() {
       }
 
       .results-section .stat-card > span {
-        font-size: 10.5px !important;
+        font-size: 11.5px !important;
       }
 
       .results-section .stat-card strong {
-        font-size: 18px !important;
+        font-size: 22px !important;
       }
 
       .results-section .filter-row {
@@ -3069,7 +3069,7 @@ function summarizeRunChanges(run) {
   const changes = run.changes;
   if (!changes) return "—";
   if (changes.firstAudit) return "First audit";
-  if (!changes.totalChanges) return "No changes";
+  if (!changes.totalChanges) return "No change since the previous audit";
 
   const counts = changes.counts || {};
   const parts = [];
@@ -3164,6 +3164,31 @@ function renderLastAuditCard(runs) {
     return;
   }
 
+  const changes = last.changes;
+  const firstAudit = !changes || changes.firstAudit;
+  const newCards = Array.isArray(changes?.newCards) ? changes.newCards : [];
+  const newCount = firstAudit ? null : (changes.counts?.newEvents ?? newCards.length);
+  const shownNew = newCards.slice(0, 3);
+  const moreNew = (newCount || 0) - shownNew.length;
+
+  const newCardsHtml = firstAudit
+    ? `<p class="last-audit-note">First audit of this page. New cards will be shown from the next audit.</p>`
+    : newCount
+      ? `
+        <div class="last-audit-new">
+          <p class="last-audit-new-title">New cards found</p>
+          <ul>
+            ${shownNew.map(item => `
+              <li>
+                <strong>${escapeHtml(cleanDisplay(item.title) || "Untitled event")}</strong>
+                <span>${escapeHtml(cleanDisplay(item.pageLocation) || "Location not listed")}</span>
+              </li>
+            `).join("")}
+          </ul>
+          ${moreNew > 0 ? `<p class="last-audit-more">+ ${moreNew} more in the report</p>` : ""}
+        </div>`
+      : `<p class="last-audit-note">No new cards since the previous audit.</p>`;
+
   card.hidden = false;
   card.innerHTML = `
     <div class="last-audit-head">
@@ -3176,8 +3201,10 @@ function renderLastAuditCard(runs) {
     <div class="last-audit-stats">
       <span><strong>${last.total}</strong> events</span>
       <span class="${last.expired > 0 ? "is-bad" : ""}"><strong>${last.expired}</strong> expired</span>
+      <span class="is-new"><strong>${newCount === null ? "—" : newCount}</strong> new cards</span>
     </div>
-    <p class="last-audit-changes">${escapeHtml(summarizeRunChanges(last))}</p>
+    <p class="last-audit-changes"><span>Changes:</span> ${escapeHtml(summarizeRunChanges(last))}</p>
+    ${newCardsHtml}
   `;
 }
 

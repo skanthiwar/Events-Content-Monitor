@@ -3417,8 +3417,9 @@ async function insertAuditRun(kind, results) {
   return null;
 }
 
-function toHistorySummary(row, changes) {
+function toHistorySummary(row, changes, newItems) {
   const parsedChanges = typeof changes === "string" ? JSON.parse(changes || "null") : changes;
+  const newCards = (Array.isArray(newItems) ? newItems : parsedChanges?.items?.newEvents) || [];
   return {
     id: Number(row.id),
     createdAt: new Date(row.created_at).toISOString(),
@@ -3434,7 +3435,13 @@ function toHistorySummary(row, changes) {
           firstAudit: Boolean(parsedChanges.firstAudit),
           counts: parsedChanges.counts || null,
           totalChanges: parsedChanges.totalChanges || 0,
-          warning: parsedChanges.warning || null
+          warning: parsedChanges.warning || null,
+          // New cards with where they appear (first 25), for the Latest audit card
+          newCards: newCards.map(item => ({
+            title: item.title || "Untitled event",
+            date: item.date || "",
+            pageLocation: item.pageLocation || ""
+          }))
         }
       : null
   };
@@ -3446,14 +3453,15 @@ async function listAuditRuns(limit = AUDIT_HISTORY_LIMIT) {
     const res = await dbQuery(
       `
         SELECT id, created_at, scanned_at, kind, page_url, total, expired, upcoming, link_issues,
-          CASE WHEN jsonb_typeof(changes) = 'object' THEN changes - 'items' END AS changes
+          CASE WHEN jsonb_typeof(changes) = 'object' THEN changes - 'items' END AS changes,
+          CASE WHEN jsonb_typeof(changes) = 'object' THEN changes->'items'->'newEvents' END AS new_items
         FROM audit_runs
         ORDER BY created_at DESC, id DESC
         LIMIT $1
       `,
       [limit]
     );
-    return res.rows.map(row => toHistorySummary(row, row.changes));
+    return res.rows.map(row => toHistorySummary(row, row.changes, row.new_items));
   }
 
   if (db) {
