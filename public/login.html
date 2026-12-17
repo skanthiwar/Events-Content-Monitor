@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex" />
+  <title>Sign in | Events Content Monitor</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="icon" type="image/gif" href="/assets/SP-Logo-Secondary.gif" />
+</head>
+
+<body class="login-page">
+  <main class="login-shell">
+    <section class="login-card" aria-labelledby="loginHeading">
+      <div class="login-brand">
+        <span class="login-logo">
+          <img src="/assets/standard-process-logo.png" alt="Standard Process logo" />
+        </span>
+        <div>
+          <p class="eyebrow green">STANDARD PROCESS</p>
+          <h1 id="loginHeading">Events Content Monitor</h1>
+        </div>
+      </div>
+
+      <p class="muted login-intro">
+        Sign in with the team password to run audits, manage schedules and view reports.
+      </p>
+
+      <form id="loginForm" class="login-form" novalidate>
+        <label for="password">Team password</label>
+        <div class="login-password-row">
+          <input
+            id="password"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            required
+            autofocus
+          />
+          <button id="togglePassword" class="login-toggle" type="button" aria-label="Show password" aria-pressed="false">
+            Show
+          </button>
+        </div>
+
+        <button id="loginButton" class="login-submit" type="submit">
+          Sign in <span aria-hidden="true">→</span>
+        </button>
+
+        <p id="loginMessage" class="scan-message error" role="alert" aria-live="assertive"></p>
+      </form>
+
+      <p class="login-footnote">
+        Read-only monitoring · Internal audit workspace
+      </p>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      const params = new URLSearchParams(window.location.search);
+      const rawNext = params.get("next") || "/";
+      // Only allow returning to a page on this site.
+      const next = rawNext.startsWith("/") && !rawNext.startsWith("//") && !rawNext.startsWith("/\\")
+        ? rawNext
+        : "/";
+
+      const form = document.getElementById("loginForm");
+      const input = document.getElementById("password");
+      const button = document.getElementById("loginButton");
+      const message = document.getElementById("loginMessage");
+      const toggle = document.getElementById("togglePassword");
+      const buttonHtml = button.innerHTML;
+
+      // Already signed in, or login is turned off: go straight to the app.
+      fetch("/api/session", { cache: "no-store" })
+        .then(response => response.json())
+        .then(session => {
+          if (!session.authEnabled || session.authenticated) {
+            window.location.replace(next);
+          }
+        })
+        .catch(() => {});
+
+      toggle.addEventListener("click", () => {
+        const show = input.type === "password";
+        input.type = show ? "text" : "password";
+        toggle.textContent = show ? "Hide" : "Show";
+        toggle.setAttribute("aria-pressed", String(show));
+        toggle.setAttribute("aria-label", show ? "Hide password" : "Show password");
+        input.focus();
+      });
+
+      form.addEventListener("submit", async event => {
+        event.preventDefault();
+        message.textContent = "";
+
+        if (!input.value) {
+          message.textContent = "Enter the team password.";
+          input.focus();
+          return;
+        }
+
+        button.disabled = true;
+        button.textContent = "Signing in…";
+
+        try {
+          const response = await fetch("/api/login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ password: input.value })
+          });
+          const data = await response.json().catch(() => ({}));
+
+          if (!response.ok) {
+            throw new Error(data.error || "Sign-in failed. Please try again.");
+          }
+
+          window.location.replace(next);
+        } catch (error) {
+          message.textContent = error.message || "Sign-in failed. Please try again.";
+          input.select();
+          button.disabled = false;
+          button.innerHTML = buttonHtml;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

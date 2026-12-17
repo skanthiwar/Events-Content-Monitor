@@ -57,6 +57,31 @@ website.
 - Refreshing the page resets the schedule form to its defaults and clears the
   recipients; the active schedule stays visible in the status line.
 
+### Audit history and changes
+- Every manual and scheduled audit is saved (latest 30, in Supabase; SQLite locally).
+- **Recent Audits** lists them with totals, link issues and what changed; **View**
+  opens any past report in the dashboard. The **Latest audit** card shows the most
+  recent one at a glance.
+- Each audit is compared with the previous audit of the same page:
+  **newly expired** events, **links that broke**, **new** and **removed** events,
+  and **links fixed**. Click a number to show only those events; event cards get
+  a matching badge.
+- If the number of cards suddenly drops by more than half, the audit is flagged
+  ("Check the page"), because that usually means the page layout changed or did
+  not load fully.
+
+### Report email
+- Summary in the email body: totals, registration link issues, changes since the
+  last audit (with examples), and an **Open Full Report in the App** button that
+  opens that exact audit.
+- The Excel/CSV report is still attached.
+
+### Sign-in and recipients
+- With `APP_PASSWORD` set, the app asks for the team password. Sessions last
+  7 days; **Sign out** is in the header. After 10 wrong attempts from one address,
+  sign-in is blocked for 15 minutes.
+- With `ALLOWED_EMAIL_DOMAINS` set, reports can only be sent to those domains.
+
 ### Date handling
 - Understands the formats used on the site, including time ranges with time zones
   (`12:00 PM - 1:00 PM CT`) and multi-day ranges
@@ -191,6 +216,11 @@ Set these in `.env` locally and in **Vercel → Settings → Environment Variabl
 | `SCREENSHOT_RETENTION_DAYS` | No | Screenshot retention (default `30`) |
 | `SCHEDULE_GRACE_MINUTES` | No | How late a trigger may arrive and still start a run (default `180`) |
 | `SCAN_TIME_BUDGET_MS` | No | Time budget for one audit (default `230000` on Vercel) |
+| `APP_PASSWORD` | Recommended | Team password for signing in. Empty = sign-in turned off. Changing it signs everyone out. |
+| `ALLOWED_EMAIL_DOMAINS` | No | Comma-separated domains allowed to receive reports, e.g. `aristasystems.in,standardprocess.com`. Empty = any address. |
+| `APP_URL` | No | App address for email links. On Vercel the production domain is used automatically. |
+| `AUDIT_HISTORY_LIMIT` | No | Number of audits kept in history (default `30`) |
+| `SESSION_TTL_HOURS` | No | How long a sign-in lasts (default `168` = 7 days) |
 
 Notes:
 - Use the **database password** from Supabase (Project Settings → Database), not
@@ -287,7 +317,13 @@ schedule immediately.
 | `GET /api/schedule/latest` | Latest scheduled run (`running` / `completed` / `failed`) and the last trigger check. Polled by the UI every 5 s. |
 | `GET /api/cron/scheduled-scan` | Trigger endpoint. Requires `Authorization: Bearer <CRON_SECRET>`. Runs the schedule if it is due and answers `202` immediately. `?wait=1` waits for the result; `?force=1` runs now even if not due. |
 | `GET /api/screenshots/:eventId` | PNG screenshot of an expired event card. |
+| `GET /api/history` | Latest audits (summary, newest first). |
+| `GET /api/history/:id` | Full report of one audit, including its changes. |
+| `POST /api/login` / `POST /api/logout` / `GET /api/session` | Sign in, sign out, sign-in status. |
 | `GET /api/health` | Configuration and database status (never returns secret values). |
+
+When `APP_PASSWORD` is set, every `/api/` route except login, logout, session,
+health and the cron trigger requires a signed-in session.
 
 ---
 

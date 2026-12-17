@@ -50,6 +50,147 @@ try {
 }
 
 app.use(express.json({ limit: "1mb" }));
+
+/* =========================================================
+   LOGIN PROTECTION (shared team password)
+   Turned on by setting APP_PASSWORD. Every /api/ route except the ones
+   listed in PUBLIC_API_PATHS needs a signed session cookie. On Vercel the
+   page files are served directly by Vercel, so the page itself checks
+   /api/session and sends signed-out visitors to /login.html.
+========================================================= */
+
+const APP_PASSWORD = String(process.env.APP_PASSWORD || "");
+const AUTH_ENABLED = APP_PASSWORD.length > 0;
+const SESSION_COOKIE = "ecm_session";
+const SESSION_TTL_MS = Math.max(1, Number(process.env.SESSION_TTL_HOURS || 168)) * 60 * 60 * 1000;
+// Changing APP_PASSWORD (or SESSION_SECRET) signs everyone out.
+const SESSION_KEY = crypto
+  .createHash("sha256")
+  .update(`ecm-session|${APP_PASSWORD}|${process.env.SESSION_SECRET || process.env.CRON_SECRET || ""}`)
+  .digest();
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 10;
+const loginAttempts = new Map();
+
+const PUBLIC_API_PATHS = new Set(["/api/login", "/api/logout", "/api/session", "/api/health"]);
+
+function signSession(expiresAt) {
+  const signature = crypto.createHmac("sha256", SESSION_KEY).update(String(expiresAt)).digest("base64url");
+  return `${expiresAt}.${signature}`;
+}
+
+function readCookie(req, name) {
+  const header = String(req.headers.cookie || "");
+  for (const part of header.split(";")) {
+    const index = part.indexOf("=");
+    if (index < 0) continue;
+    if (part.slice(0, index).trim() === name) {
+      try {
+        return decodeURIComponent(part.slice(index + 1).trim());
+      } catch {
+        return "";
+      }
+    }
+  }
+  return "";
+}
+
+function hasValidSession(req) {
+  if (!AUTH_ENABLED) return true;
+  const [expiresRaw, signature] = readCookie(req, SESSION_COOKIE).split(".");
+  const expiresAt = Number(expiresRaw);
+  if (!signature || !Number.isFinite(expiresAt) || expiresAt < Date.now()) return false;
+  const expected = Buffer.from(signSession(expiresAt).split(".")[1]);
+  const given = Buffer.from(signature);
+  return given.length === expected.length && crypto.timingSafeEqual(given, expected);
+}
+
+function isSecureRequest(req) {
+  return req.secure || String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim() === "https";
+}
+
+function setSessionCookie(req, res, value, maxAgeMs) {
+  const parts = [
+    `${SESSION_COOKIE}=${encodeURIComponent(value)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${Math.max(0, Math.floor(maxAgeMs / 1000))}`
+  ];
+  if (isSecureRequest(req)) parts.push("Secure");
+  res.setHeader("Set-Cookie", parts.join("; "));
+}
+
+function getClientIp(req) {
+  return String(req.headers["x-forwarded-for"] || "").split(",")[0].trim() ||
+    req.socket?.remoteAddress ||
+    "unknown";
+}
+
+app.post("/api/login", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (!AUTH_ENABLED) {
+    return res.json({ success: true, authEnabled: false });
+  }
+
+  const ip = getClientIp(req);
+  const now = Date.now();
+  let attempts = loginAttempts.get(ip);
+  if (!attempts || attempts.resetAt < now) {
+    attempts = { count: 0, resetAt: now + LOGIN_WINDOW_MS };
+    loginAttempts.set(ip, attempts);
+  }
+
+  if (attempts.count >= LOGIN_MAX_ATTEMPTS) {
+    return res.status(429).json({
+      error: "Too many sign-in attempts. Please wait 15 minutes and try again."
+    });
+  }
+
+  // Compare fixed-length hashes so the check takes the same time for any input.
+  const given = crypto.createHash("sha256").update(String(req.body?.password || "")).digest();
+  const expected = crypto.createHash("sha256").update(APP_PASSWORD).digest();
+
+  if (!crypto.timingSafeEqual(given, expected)) {
+    attempts.count += 1;
+    return res.status(401).json({ error: "Incorrect password. Please try again." });
+  }
+
+  loginAttempts.delete(ip);
+  setSessionCookie(req, res, signSession(now + SESSION_TTL_MS), SESSION_TTL_MS);
+  return res.json({ success: true });
+});
+
+app.post("/api/logout", (req, res) => {
+  setSessionCookie(req, res, "", 0);
+  res.set("Cache-Control", "no-store");
+  res.json({ success: true });
+});
+
+app.get("/api/session", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json({ authEnabled: AUTH_ENABLED, authenticated: hasValidSession(req) });
+});
+
+app.use("/api", (req, res, next) => {
+  const fullPath = `/api${req.path}`;
+  if (
+    !AUTH_ENABLED ||
+    PUBLIC_API_PATHS.has(fullPath) ||
+    // The scheduler trigger has its own CRON_SECRET check.
+    fullPath.startsWith("/api/cron/") ||
+    hasValidSession(req)
+  ) {
+    return next();
+  }
+
+  res.set("Cache-Control", "no-store");
+  return res.status(401).json({
+    error: "Please sign in to continue.",
+    authRequired: true
+  });
+});
+
 app.use(express.static(path.join(__dirname, "public")));
 app.use("/assets", express.static(path.join(__dirname, "assets")));
 app.get("/favicon.ico", (req, res) => {
@@ -154,6 +295,23 @@ async function initSupabaseSchema() {
 
     CREATE INDEX IF NOT EXISTS idx_event_screenshots_captured_at
     ON event_screenshots(captured_at);
+
+    CREATE TABLE IF NOT EXISTS audit_runs (
+      id BIGSERIAL PRIMARY KEY,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      scanned_at TIMESTAMPTZ,
+      kind TEXT NOT NULL,
+      page_url TEXT,
+      total INTEGER NOT NULL DEFAULT 0,
+      expired INTEGER NOT NULL DEFAULT 0,
+      upcoming INTEGER NOT NULL DEFAULT 0,
+      link_issues INTEGER NOT NULL DEFAULT 0,
+      changes JSONB,
+      results JSONB NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_audit_runs_page_created
+    ON audit_runs(page_url, created_at DESC);
   `);
   supabaseSchemaReady = true;
 }
@@ -241,6 +399,23 @@ if (!IS_VERCEL) {
 
       CREATE INDEX IF NOT EXISTS idx_screenshot_captured_at
       ON event_screenshots(captured_at);
+
+      CREATE TABLE IF NOT EXISTS audit_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at TEXT NOT NULL,
+        scanned_at TEXT,
+        kind TEXT NOT NULL,
+        page_url TEXT,
+        total INTEGER NOT NULL DEFAULT 0,
+        expired INTEGER NOT NULL DEFAULT 0,
+        upcoming INTEGER NOT NULL DEFAULT 0,
+        link_issues INTEGER NOT NULL DEFAULT 0,
+        changes TEXT,
+        results TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_audit_runs_page_created
+      ON audit_runs(page_url, created_at);
     `);
 
     saveScreenshotStatement = db.prepare(`
@@ -1470,6 +1645,7 @@ app.post("/api/scan", async (req, res) => {
 
   try {
     const results = await scanPage(pageUrl);
+    await recordAuditRun("manual", results);
 
     return res.json(results);
   } catch (error) {
@@ -2105,12 +2281,149 @@ function formatScheduleCadence(settings) {
   return `Daily at ${timeFormatted} ${tz}`;
 }
 
+/* Approved recipient domains (ALLOWED_EMAIL_DOMAINS, comma separated).
+   Empty = any domain is allowed. */
+const ALLOWED_EMAIL_DOMAINS = String(process.env.ALLOWED_EMAIL_DOMAINS || "")
+  .split(/[\s,;]+/)
+  .map(domain => domain.trim().toLowerCase().replace(/^@/, ""))
+  .filter(Boolean);
+
+function isAllowedEmailDomain(email) {
+  if (!ALLOWED_EMAIL_DOMAINS.length) return true;
+  const domain = String(email || "").toLowerCase().split("@").pop();
+  return ALLOWED_EMAIL_DOMAINS.some(allowed => domain === allowed || domain.endsWith(`.${allowed}`));
+}
+
+function splitByAllowedDomain(emails) {
+  const allowed = [];
+  const blocked = [];
+  for (const email of emails || []) {
+    (isAllowedEmailDomain(email) ? allowed : blocked).push(email);
+  }
+  return { allowed, blocked };
+}
+
+function describeAllowedDomains() {
+  return ALLOWED_EMAIL_DOMAINS.map(domain => `@${domain}`).join(", ");
+}
+
+// Public address of the app, used for "Open report" links in emails.
+function getAppBaseUrl() {
+  const configured = String(process.env.APP_URL || "").trim();
+  if (configured) return configured.replace(/\/+$/, "");
+  const vercelHost = String(process.env.VERCEL_PROJECT_PRODUCTION_URL || "").trim();
+  return vercelHost ? `https://${vercelHost.replace(/\/+$/, "")}` : "";
+}
+
+const CHANGE_LABELS = {
+  newlyExpired: "Newly expired",
+  linksBroken: "Registration links that broke",
+  newEvents: "New events",
+  removedEvents: "Removed events",
+  linksFixed: "Registration links fixed"
+};
+
+function buildChangesEmailParts(changes) {
+  if (!changes) return { html: "", text: [] };
+
+  const warningHtml = changes.warning
+    ? `
+      <div style="margin-top: 20px; padding: 12px 14px; border-radius: 8px; border-left: 4px solid #A9362F; background: #FFF8F7; font-size: 13px; color: #9D3029; font-weight: 600;">
+        Warning: ${escapeHtmlEmail(changes.warning)}
+      </div>`
+    : "";
+  const warningText = changes.warning ? ["", `WARNING: ${changes.warning}`] : [];
+
+  if (changes.firstAudit) {
+    return {
+      html: `
+        <div style="margin-top: 20px; font-size: 13px; color: #59645D;">
+          <strong style="color: #084726;">Changes since last audit:</strong>
+          this is the first saved audit of this page. Changes will be shown from the next audit.
+        </div>${warningHtml}`,
+      text: ["", "CHANGES SINCE LAST AUDIT", "• First saved audit of this page. Changes will be shown from the next audit.", ...warningText]
+    };
+  }
+
+  const counts = changes.counts || {};
+  const order = ["newlyExpired", "linksBroken", "newEvents", "removedEvents", "linksFixed"];
+  const since = changes.comparedTo?.scannedAt
+    ? DateTime.fromISO(changes.comparedTo.scannedAt).toUTC().toFormat("MMM d, yyyy HH:mm 'UTC'")
+    : "the previous audit";
+
+  if (!changes.totalChanges) {
+    return {
+      html: `
+        <div style="margin-top: 20px; padding: 12px 14px; border-radius: 8px; background: #F1FAF4; border: 1px solid #CDE2D2; font-size: 13px; color: #084726;">
+          <strong>No changes since the last audit</strong> (${escapeHtmlEmail(since)}).
+        </div>${warningHtml}`,
+      text: ["", "CHANGES SINCE LAST AUDIT", `• No changes since the last audit (${since}).`, ...warningText]
+    };
+  }
+
+  const rowsHtml = order
+    .filter(type => counts[type] > 0)
+    .map(type => {
+      const examples = (changes.items?.[type] || []).slice(0, 3)
+        .map(item => escapeHtmlEmail(item.title))
+        .join("; ");
+      const isBad = type === "newlyExpired" || type === "linksBroken";
+      return `
+        <tr>
+          <td style="padding: 8px 10px; border-top: 1px solid #E4EBE6; font-weight: 700; color: ${isBad ? "#9D3029" : "#084726"}; white-space: nowrap;">${counts[type]}</td>
+          <td style="padding: 8px 10px; border-top: 1px solid #E4EBE6;">
+            <div style="font-weight: 600; color: #303B35;">${CHANGE_LABELS[type]}</div>
+            ${examples ? `<div style="font-size: 12px; color: #59645D; margin-top: 2px;">${examples}${counts[type] > 3 ? " …" : ""}</div>` : ""}
+          </td>
+        </tr>`;
+    })
+    .join("");
+
+  return {
+    html: `
+      <div style="margin-top: 20px;">
+        <div style="font-size: 12px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #084726; margin-bottom: 8px;">
+          Changes since last audit (${escapeHtmlEmail(since)})
+        </div>
+        <table role="presentation" style="width: 100%; border-collapse: collapse; font-size: 13px; background: #FFFFFF; border: 1px solid #D9E2DB; border-radius: 10px;">
+          ${rowsHtml}
+        </table>
+      </div>${warningHtml}`,
+    text: [
+      "",
+      `CHANGES SINCE LAST AUDIT (${since})`,
+      ...order.filter(type => counts[type] > 0).map(type => `• ${CHANGE_LABELS[type]}: ${counts[type]}`),
+      ...warningText
+    ]
+  };
+}
+
 async function emailScheduledReport(settings, results) {
   const transporter = getEmailTransporter();
 
-  const recipients = Array.isArray(settings.emails) && settings.emails.length
+  const savedRecipients = Array.isArray(settings.emails) && settings.emails.length
     ? settings.emails
     : parseEmailList(settings.email).valid;
+  const { allowed: recipients, blocked: blockedRecipients } = splitByAllowedDomain(savedRecipients);
+
+  if (blockedRecipients.length) {
+    console.warn(
+      `Skipping recipient(s) outside the approved domains (${describeAllowedDomains()}): ${blockedRecipients.join(", ")}`
+    );
+  }
+
+  if (!recipients.length) {
+    throw new Error(
+      `None of the saved recipients is on an approved email domain (${describeAllowedDomains()}). Update the schedule's recipients.`
+    );
+  }
+
+  const changesEmail = buildChangesEmailParts(results.changes);
+  const linkIssues = Number(results.linkIssues ?? countLinkIssues(results.events)) || 0;
+  const appBaseUrl = getAppBaseUrl();
+  const reportLink = appBaseUrl
+    ? (results.runId ? `${appBaseUrl}/?run=${results.runId}` : appBaseUrl)
+    : "";
 
   const { headers, rows } = createReportRows(results);
 
@@ -2174,9 +2487,11 @@ async function emailScheduledReport(settings, results) {
     `
     : "";
 
+  const totalChanges = results.changes?.totalChanges || 0;
+  const changesSubject = totalChanges > 0 ? ` · ${totalChanges} Change${totalChanges === 1 ? "" : "s"}` : "";
   const subject = results.expired > 0
-    ? `Event Audit Summary: ${results.expired} Expired (${results.total} Total) · ${runDt.toFormat("MMM d, yyyy")}`
-    : `Event Audit Summary: All Clear (${results.total} Scanned) · ${runDt.toFormat("MMM d, yyyy")}`;
+    ? `Event Audit Summary: ${results.expired} Expired (${results.total} Total)${changesSubject} · ${runDt.toFormat("MMM d, yyyy")}`
+    : `Event Audit Summary: All Clear (${results.total} Scanned)${changesSubject} · ${runDt.toFormat("MMM d, yyyy")}`;
 
   const textBody = [
     "STANDARD PROCESS — EVENTS CONTENT MONITOR",
@@ -2197,11 +2512,14 @@ async function emailScheduledReport(settings, results) {
     `• Total Listings : ${results.total}`,
     `• Expired        : ${results.expired}`,
     `• Upcoming       : ${results.upcoming}`,
+    `• Link issues    : ${linkIssues}`,
+    ...changesEmail.text,
     ...expiredPreviewText,
     "",
     results.expired > 0
       ? `Recommended Action: Review the ${results.expired} expired event listing(s) in the attached file and verify whether any expired content should be archived or updated.`
       : "Recommended Action: No expired listings were detected during this run.",
+    ...(reportLink ? ["", `Open the full report in the app: ${reportLink}`] : []),
     "",
     "Best regards,",
     "Events Content Monitor (Automated Audit System)"
@@ -2257,10 +2575,16 @@ async function emailScheduledReport(settings, results) {
             <div style="margin-bottom: 6px;">
               <strong style="color: #084726;">Schedule Cadence:</strong> ${escapeHtmlEmail(cadenceLabel)}
             </div>
+            <div style="margin-bottom: 6px;">
+              <strong style="color: #084726;">Registration Link Issues:</strong>
+              <span style="color: ${linkIssues > 0 ? "#9D3029" : "#46534B"}; font-weight: ${linkIssues > 0 ? 700 : 400};">${linkIssues}</span>
+            </div>
             <div>
               <strong style="color: #084726;">Attached Report:</strong> ${escapeHtmlEmail(fileName)} (${escapeHtmlEmail(formatBadge)})
             </div>
           </div>
+
+          ${changesEmail.html}
 
           ${expiredPreviewHtml}
 
@@ -2271,6 +2595,13 @@ async function emailScheduledReport(settings, results) {
                 : "Status: No expired event listings were detected during this audit."
             }
           </div>
+
+          ${reportLink ? `
+          <div style="margin-top: 22px; text-align: center;">
+            <a href="${escapeHtmlEmail(reportLink)}" style="display: inline-block; padding: 11px 22px; border-radius: 999px; background: #00573D; color: #FFFFFF; font-size: 14px; font-weight: 700; text-decoration: none;">
+              Open Full Report in the App
+            </a>
+          </div>` : ""}
         </div>
 
         <div style="background: #F7F9F7; border-top: 1px solid #D9E2DB; padding: 14px 26px; font-size: 12px; color: #6B756E;">
@@ -2447,6 +2778,294 @@ async function claimOccurrence(occurrenceKey) {
    SCHEDULED SCAN RUNNER
 ========================================================= */
 
+/* =========================================================
+   AUDIT HISTORY AND "CHANGES SINCE LAST AUDIT"
+   Every manual and scheduled audit is saved (Supabase, or SQLite locally)
+   and compared with the previous audit of the same page.
+========================================================= */
+
+const AUDIT_HISTORY_LIMIT = Math.max(5, Number(process.env.AUDIT_HISTORY_LIMIT || 30));
+const CHANGE_ITEM_LIMIT = 25;
+const CHANGE_TYPES = ["newEvents", "removedEvents", "newlyExpired", "linksBroken", "linksFixed"];
+
+function isHistoryAvailable() {
+  return Boolean(pgPool || db);
+}
+
+// Identifies "the same event" across audits. The card index is left out on
+// purpose: it shifts whenever an event is added or removed above it.
+function getChangeKey(event) {
+  return [event.title, event.date, event.venue, event.pageLocation]
+    .map(part => String(part || "").trim().toLowerCase().replace(/\s+/g, " "))
+    .join("|");
+}
+
+function summarizeChangedEvent(event) {
+  return {
+    title: event.title || "Untitled event",
+    date: event.date || "",
+    pageLocation: event.pageLocation || "",
+    registrationUrl: event.registrationUrl || ""
+  };
+}
+
+function countLinkIssues(events) {
+  return (events || []).filter(event => event.registrationLinkValid === false).length;
+}
+
+/**
+ * Compares this audit with the previous one and tags each event with
+ * changeTags (new, newly-expired, link-broken, link-fixed).
+ */
+function computeAuditChanges(previous, results) {
+  const events = Array.isArray(results.events) ? results.events : [];
+
+  for (const event of events) {
+    event.changeTags = [];
+  }
+
+  if (!previous) {
+    return { firstAudit: true, comparedTo: null, counts: null, totalChanges: 0, items: null, warning: null };
+  }
+
+  const previousEvents = Array.isArray(previous.events) ? previous.events : [];
+  const previousByKey = new Map();
+  for (const event of previousEvents) {
+    const key = getChangeKey(event);
+    if (!previousByKey.has(key)) previousByKey.set(key, event);
+  }
+
+  const counts = Object.fromEntries(CHANGE_TYPES.map(type => [type, 0]));
+  const items = Object.fromEntries(CHANGE_TYPES.map(type => [type, []]));
+  const record = (type, event) => {
+    counts[type] += 1;
+    if (items[type].length < CHANGE_ITEM_LIMIT) items[type].push(summarizeChangedEvent(event));
+  };
+
+  const currentKeys = new Set();
+
+  for (const event of events) {
+    const key = getChangeKey(event);
+    currentKeys.add(key);
+    const before = previousByKey.get(key);
+
+    if (!before) {
+      event.changeTags.push("new");
+      record("newEvents", event);
+      continue;
+    }
+
+    if (before.status !== "expired" && event.status === "expired") {
+      event.changeTags.push("newly-expired");
+      record("newlyExpired", event);
+    }
+
+    if (before.registrationLinkValid !== false && event.registrationLinkValid === false) {
+      event.changeTags.push("link-broken");
+      record("linksBroken", event);
+    } else if (before.registrationLinkValid === false && event.registrationLinkValid === true) {
+      event.changeTags.push("link-fixed");
+      record("linksFixed", event);
+    }
+  }
+
+  for (const [key, event] of previousByKey) {
+    if (!currentKeys.has(key)) record("removedEvents", event);
+  }
+
+  // A sudden drop in cards usually means the page did not load fully or its
+  // layout changed, not that half the events were removed.
+  let warning = null;
+  if (previousEvents.length >= 20 && events.length < previousEvents.length * 0.5) {
+    warning = `Only ${events.length} event cards were found, compared with ${previousEvents.length} in the previous audit. The page layout may have changed, or part of the page did not load. Please check the page.`;
+  }
+
+  return {
+    firstAudit: false,
+    comparedTo: { runId: previous.id, scannedAt: previous.scannedAt },
+    counts,
+    totalChanges: Object.values(counts).reduce((sum, value) => sum + value, 0),
+    items,
+    warning
+  };
+}
+
+// The fields needed to compare audits, so the full previous report
+// (about 0.5 MB) does not have to be loaded.
+const CHANGE_FIELDS = ["title", "date", "venue", "pageLocation", "status", "registrationLinkValid", "registrationUrl"];
+
+async function loadPreviousAudit(pageUrl) {
+  if (pgPool) {
+    await initSupabaseSchema();
+    const fieldsSql = CHANGE_FIELDS.map(field => `'${field}', e->'${field}'`).join(", ");
+    const res = await dbQuery(
+      `
+        SELECT r.id, r.scanned_at,
+          (SELECT COALESCE(jsonb_agg(jsonb_build_object(${fieldsSql})), '[]'::jsonb)
+           FROM jsonb_array_elements(r.results->'events') AS e) AS events
+        FROM audit_runs r
+        WHERE r.page_url = $1
+        ORDER BY r.created_at DESC, r.id DESC
+        LIMIT 1
+      `,
+      [pageUrl]
+    );
+    const row = res.rows[0];
+    return row
+      ? { id: Number(row.id), scannedAt: new Date(row.scanned_at).toISOString(), events: row.events || [] }
+      : null;
+  }
+
+  if (db) {
+    const row = db.prepare(
+      `SELECT id, scanned_at, results FROM audit_runs WHERE page_url = ? ORDER BY id DESC LIMIT 1`
+    ).get(pageUrl);
+    if (!row) return null;
+    const parsed = JSON.parse(row.results);
+    return { id: row.id, scannedAt: row.scanned_at, events: parsed.events || [] };
+  }
+
+  return null;
+}
+
+async function insertAuditRun(kind, results) {
+  const values = {
+    kind,
+    scannedAt: results.scannedAt,
+    pageUrl: results.pageUrl,
+    total: results.total || 0,
+    expired: results.expired || 0,
+    upcoming: results.upcoming || 0,
+    linkIssues: results.linkIssues || 0,
+    changes: JSON.stringify(results.changes || null),
+    results: JSON.stringify(results)
+  };
+
+  if (pgPool) {
+    await initSupabaseSchema();
+    const res = await dbQuery(
+      `
+        INSERT INTO audit_runs (scanned_at, kind, page_url, total, expired, upcoming, link_issues, changes, results)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb)
+        RETURNING id
+      `,
+      [values.scannedAt, kind, values.pageUrl, values.total, values.expired, values.upcoming, values.linkIssues, values.changes, values.results]
+    );
+    await dbQuery(
+      `DELETE FROM audit_runs WHERE id NOT IN (SELECT id FROM audit_runs ORDER BY created_at DESC, id DESC LIMIT $1)`,
+      [AUDIT_HISTORY_LIMIT]
+    );
+    return Number(res.rows[0].id);
+  }
+
+  if (db) {
+    const info = db.prepare(`
+      INSERT INTO audit_runs (created_at, scanned_at, kind, page_url, total, expired, upcoming, link_issues, changes, results)
+      VALUES (@createdAt, @scannedAt, @kind, @pageUrl, @total, @expired, @upcoming, @linkIssues, @changes, @results)
+    `).run({ ...values, createdAt: new Date().toISOString() });
+    db.prepare(
+      `DELETE FROM audit_runs WHERE id NOT IN (SELECT id FROM audit_runs ORDER BY id DESC LIMIT ?)`
+    ).run(AUDIT_HISTORY_LIMIT);
+    return Number(info.lastInsertRowid);
+  }
+
+  return null;
+}
+
+function toHistorySummary(row, changes) {
+  const parsedChanges = typeof changes === "string" ? JSON.parse(changes || "null") : changes;
+  return {
+    id: Number(row.id),
+    createdAt: new Date(row.created_at).toISOString(),
+    scannedAt: row.scanned_at ? new Date(row.scanned_at).toISOString() : null,
+    kind: row.kind,
+    pageUrl: row.page_url,
+    total: Number(row.total) || 0,
+    expired: Number(row.expired) || 0,
+    upcoming: Number(row.upcoming) || 0,
+    linkIssues: Number(row.link_issues) || 0,
+    changes: parsedChanges
+      ? {
+          firstAudit: Boolean(parsedChanges.firstAudit),
+          counts: parsedChanges.counts || null,
+          totalChanges: parsedChanges.totalChanges || 0,
+          warning: parsedChanges.warning || null
+        }
+      : null
+  };
+}
+
+async function listAuditRuns(limit = AUDIT_HISTORY_LIMIT) {
+  if (pgPool) {
+    await initSupabaseSchema();
+    const res = await dbQuery(
+      `
+        SELECT id, created_at, scanned_at, kind, page_url, total, expired, upcoming, link_issues,
+          CASE WHEN jsonb_typeof(changes) = 'object' THEN changes - 'items' END AS changes
+        FROM audit_runs
+        ORDER BY created_at DESC, id DESC
+        LIMIT $1
+      `,
+      [limit]
+    );
+    return res.rows.map(row => toHistorySummary(row, row.changes));
+  }
+
+  if (db) {
+    return db.prepare(`
+      SELECT id, created_at, scanned_at, kind, page_url, total, expired, upcoming, link_issues, changes
+      FROM audit_runs ORDER BY id DESC LIMIT ?
+    `).all(limit).map(row => toHistorySummary(row, row.changes));
+  }
+
+  return [];
+}
+
+async function getAuditRun(id) {
+  if (pgPool) {
+    await initSupabaseSchema();
+    const res = await dbQuery(`SELECT id, kind, results FROM audit_runs WHERE id = $1`, [id]);
+    const row = res.rows[0];
+    return row ? { ...row.results, runId: Number(row.id), kind: row.kind } : null;
+  }
+
+  if (db) {
+    const row = db.prepare(`SELECT id, kind, results FROM audit_runs WHERE id = ?`).get(id);
+    return row ? { ...JSON.parse(row.results), runId: row.id, kind: row.kind } : null;
+  }
+
+  return null;
+}
+
+/**
+ * Adds changes, linkIssues, runId and kind to the results and saves the
+ * audit to history. History problems never fail the audit itself.
+ */
+async function recordAuditRun(kind, results) {
+  results.kind = kind;
+  results.linkIssues = countLinkIssues(results.events);
+  results.runId = null;
+
+  let previous = null;
+  try {
+    previous = await loadPreviousAudit(results.pageUrl);
+  } catch (error) {
+    console.error("Could not load the previous audit for comparison:", error.message);
+  }
+
+  results.changes = computeAuditChanges(previous, results);
+
+  if (!isHistoryAvailable()) return null;
+
+  try {
+    results.runId = await insertAuditRun(kind, results);
+  } catch (error) {
+    console.error("Could not save the audit to history:", error.message);
+  }
+
+  return results.runId;
+}
+
 // Full results of the latest scheduled audit, so the app can show them
 // with "View Report". Kept in memory locally and in Supabase on Vercel.
 let latestScheduledResults = null;
@@ -2501,12 +3120,17 @@ async function runScheduledScan(schedule = savedSchedule, meta = {}) {
 
   try {
     const results = await scanPage(schedule.url);
+    await recordAuditRun("scheduled", results);
     scanSummary = {
       total: results.total,
       expired: results.expired,
       upcoming: results.upcoming,
+      linkIssues: results.linkIssues,
       pageUrl: results.pageUrl,
-      scannedAt: results.scannedAt
+      scannedAt: results.scannedAt,
+      runId: results.runId,
+      totalChanges: results.changes?.totalChanges ?? 0,
+      changeCounts: results.changes?.counts || null
     };
 
     // Save the results before emailing, so they can be viewed in the app
@@ -2808,6 +3432,15 @@ app.get("/api/health", async (req, res) => {
       configured: smtpMissing.length === 0,
       missing: smtpMissing
     },
+    login: {
+      enabled: AUTH_ENABLED
+    },
+    allowedEmailDomains: ALLOWED_EMAIL_DOMAINS,
+    reportLinkBaseUrl: getAppBaseUrl() || null,
+    auditHistory: {
+      available: isHistoryAvailable(),
+      limit: AUDIT_HISTORY_LIMIT
+    },
     scheduledTrigger: {
       cronSecretConfigured: Boolean(process.env.CRON_SECRET),
       lastCheck: database.connected
@@ -2844,7 +3477,8 @@ app.get("/api/schedule", async (req, res) => {
     enabled: Boolean(schedule),
     running,
     schedule: schedule || null,
-    nextRunAt: getNextRunIso(schedule)
+    nextRunAt: getNextRunIso(schedule),
+    allowedEmailDomains: ALLOWED_EMAIL_DOMAINS
   });
 });
 
@@ -2868,6 +3502,41 @@ app.get("/api/schedule/latest", async (req, res) => {
     triggerRequired: IS_VERCEL,
     lastTriggerCheck
   });
+});
+
+// Audit history: list of past audits (newest first) and one full report.
+app.get("/api/history", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    return res.json({
+      available: isHistoryAvailable(),
+      limit: AUDIT_HISTORY_LIMIT,
+      runs: await listAuditRuns()
+    });
+  } catch (error) {
+    console.error("Failed to load audit history:", error.message);
+    return res.status(500).json({ error: `Audit history could not be loaded: ${error.message}` });
+  }
+});
+
+app.get("/api/history/:id", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: "Invalid audit id." });
+  }
+  try {
+    const run = await getAuditRun(id);
+    if (!run) {
+      return res.status(404).json({
+        error: `Audit #${id} is no longer in the history (only the latest ${AUDIT_HISTORY_LIMIT} audits are kept).`
+      });
+    }
+    return res.json(run);
+  } catch (error) {
+    console.error("Failed to load audit:", error.message);
+    return res.status(500).json({ error: `The audit could not be loaded: ${error.message}` });
+  }
 });
 
 // Full results of the latest scheduled audit (for "View Report").
@@ -2920,6 +3589,13 @@ app.post("/api/schedule", async (req, res) => {
   if (validationError) {
     return res.status(400).json({
       error: validationError
+    });
+  }
+
+  const { blocked: blockedEmails } = splitByAllowedDomain(settings.emails);
+  if (blockedEmails.length) {
+    return res.status(400).json({
+      error: `Reports can only be sent to approved email domains (${describeAllowedDomains()}). Remove: ${blockedEmails.join(", ")}`
     });
   }
 

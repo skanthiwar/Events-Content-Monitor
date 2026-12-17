@@ -1,3 +1,26 @@
+/* Sign-in: if the server says the session has ended, go to the sign-in page. */
+
+const nativeFetch = window.fetch.bind(window);
+let redirectingToLogin = false;
+
+function redirectToLogin() {
+  if (redirectingToLogin) return;
+  redirectingToLogin = true;
+  const next = window.location.pathname + window.location.search;
+  window.location.replace(`/login.html?next=${encodeURIComponent(next)}`);
+}
+
+window.fetch = async (...args) => {
+  const response = await nativeFetch(...args);
+  if (response.status === 401) {
+    const target = String(args[0]?.url || args[0] || "");
+    if (target.startsWith("/api/") && !target.startsWith("/api/login")) {
+      redirectToLogin();
+    }
+  }
+  return response;
+};
+
 const pageUrlInput = document.getElementById("pageUrl");
 const scanButton = document.getElementById("scanButton");
 const scanMessage = document.getElementById("scanMessage");
@@ -42,6 +65,25 @@ let scheduledScanRunning = false;
 let lastRenderedRunKey = "";
 let scanStageTimer = null;
 let resultsSearchQuery = "";
+let activeChangeTag = null;
+let currentAuditData = null;
+let auditHistoryRuns = [];
+let lastSeenScheduledRunKey = "";
+
+const CHANGE_TAG_LABELS = {
+  "new": "New",
+  "newly-expired": "Newly expired",
+  "link-broken": "Link broke",
+  "link-fixed": "Link fixed"
+};
+
+const CHANGE_TYPE_INFO = [
+  { type: "newlyExpired", tag: "newly-expired", label: "Newly expired", tone: "bad" },
+  { type: "linksBroken", tag: "link-broken", label: "Links broke", tone: "bad" },
+  { type: "newEvents", tag: "new", label: "New events", tone: "good" },
+  { type: "removedEvents", tag: null, label: "Removed events", tone: "neutral" },
+  { type: "linksFixed", tag: "link-fixed", label: "Links fixed", tone: "good" }
+];
 
 /* General helpers */
 
@@ -178,6 +220,18 @@ function getActualPageLocation(event) {
   ].filter(Boolean);
 
   return [...new Set(parts)].join(" / ");
+}
+
+function getChangeTags(event) {
+  return Array.isArray(event?.changeTags) ? event.changeTags : [];
+}
+
+function hasChanges(event) {
+  return getChangeTags(event).length > 0;
+}
+
+function hasLinkIssue(event) {
+  return event?.registrationLinkValid === false;
 }
 
 function getStatusLabel(status) {
@@ -392,6 +446,12 @@ function ensureResultsToolbarExtras() {
     <button type="button" class="results-filter-pill is-upcoming-pill" data-filter-value="upcoming">
       Upcoming <span class="pill-count" data-pill-count="upcoming">0</span>
     </button>
+    <button type="button" class="results-filter-pill is-link-pill" data-filter-value="link-issues">
+      Link issues <span class="pill-count" data-pill-count="link-issues">0</span>
+    </button>
+    <button type="button" class="results-filter-pill is-changed-pill" data-filter-value="changed">
+      Changed <span class="pill-count" data-pill-count="changed">0</span>
+    </button>
   `;
 
   const searchInput = document.createElement("input");
@@ -413,6 +473,7 @@ function ensureResultsToolbarExtras() {
     const pill = event.target.closest("[data-filter-value]");
     if (!pill || !statusFilter) return;
     statusFilter.value = pill.dataset.filterValue;
+    activeChangeTag = null;
     renderEvents(false);
   });
 
@@ -434,7 +495,9 @@ function syncResultsFilterUi() {
   const counts = {
     all: allCount,
     expired: expiredCount,
-    upcoming: upcomingCount
+    upcoming: upcomingCount,
+    "link-issues": latestResults.filter(hasLinkIssue).length,
+    changed: latestResults.filter(hasChanges).length
   };
 
   pillsWrap.querySelectorAll("[data-pill-count]").forEach(el => {
@@ -443,7 +506,7 @@ function syncResultsFilterUi() {
   });
 
   pillsWrap.querySelectorAll("[data-filter-value]").forEach(btn => {
-    const isActive = btn.getAttribute("data-filter-value") === activeFilter;
+    const isActive = !activeChangeTag && btn.getAttribute("data-filter-value") === activeFilter;
     btn.classList.toggle("is-active", isActive);
     btn.setAttribute("aria-pressed", String(isActive));
   });
@@ -712,7 +775,7 @@ function addResultsUiStyles() {
     .stats-grid,
     .results-stats {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 12px;
       margin-bottom: 16px !important;
     }
@@ -765,6 +828,15 @@ function addResultsUiStyles() {
 
     .results-section .stat-card.upcoming-stat strong {
       color: #07663F !important;
+    }
+
+    .results-section .stat-card.link-stat {
+      background: linear-gradient(155deg, #FFFBF2 0%, #FBEFD6 100%) !important;
+      border-color: #E3C48C !important;
+    }
+
+    .results-section .stat-card.link-stat strong {
+      color: #A96716 !important;
     }
 
     .results-section .filter-row {
@@ -1203,7 +1275,7 @@ function addResultsUiStyles() {
 
       .stats-grid,
       .results-stats {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 8px;
       }
 
@@ -2188,6 +2260,7 @@ function renderEvents(animateCards = false) {
 
   ensureResultsToolbarExtras();
   syncResultsFilterUi();
+  syncChangeChips();
 
   const filter = statusFilter ? statusFilter.value : "all";
   const query = resultsSearchQuery;
@@ -2196,7 +2269,13 @@ function renderEvents(animateCards = false) {
     .map((event, index) => ({ event, index }))
     .filter(({ event }) => {
       const normalizedStatus = event.status === "expired" ? "expired" : "upcoming";
-      if (filter !== "all" && normalizedStatus !== filter) {
+      if (activeChangeTag) {
+        if (!getChangeTags(event).includes(activeChangeTag)) return false;
+      } else if (filter === "link-issues") {
+        if (!hasLinkIssue(event)) return false;
+      } else if (filter === "changed") {
+        if (!hasChanges(event)) return false;
+      } else if (filter !== "all" && normalizedStatus !== filter) {
         return false;
       }
 
@@ -2245,6 +2324,7 @@ function renderEvents(animateCards = false) {
           </div>
 
           <div class="event-card-badges">
+            ${getChangeTags(event).map(tag => `<span class="event-change-tag is-${escapeHtml(tag)}">${escapeHtml(CHANGE_TAG_LABELS[tag] || tag)}</span>`).join("")}
             ${findingsCount > 0 ? `<span class="event-finding-tag">${findingsCount} Finding${findingsCount > 1 ? "s" : ""}</span>` : ""}
             <span class="status ${status}">
               ${escapeHtml(getStatusLabel(status))}
@@ -2748,6 +2828,11 @@ function updateDashboardCounts(data, fallbackUrl = "") {
   animateCounterValue(expiredEl, expiredValue);
   animateCounterValue(upcomingEl, upcomingValue);
 
+  const linkIssueEl = document.getElementById("linkIssueCount");
+  if (linkIssueEl) {
+    animateCounterValue(linkIssueEl, data.linkIssues ?? latestResults.filter(hasLinkIssue).length);
+  }
+
   if (reviewEl) {
     const reviewCard = reviewEl.closest(".stat-card, .metric-card, [data-stat='review']");
     if (reviewCard) {
@@ -2852,42 +2937,29 @@ function addViewReportButton(card, latest) {
   button.type = "button";
   button.className = "schedule-view-report";
   button.textContent = "View Report";
-  button.addEventListener("click", () => viewScheduledReport(button));
+  button.addEventListener("click", () => viewScheduledReport(button, latest));
   content.appendChild(button);
 }
 
-async function viewScheduledReport(button) {
+async function viewScheduledReport(button, latest) {
   const content = button.parentElement;
   content?.querySelector(".schedule-view-report-error")?.remove();
   button.disabled = true;
   button.textContent = "Loading…";
 
   try {
-    const response = await fetch("/api/schedule/latest/results", { cache: "no-store" });
-    const data = await readJsonResponse(response);
-    if (!response.ok) {
-      throw new Error(data.error || "The scheduled audit results could not be loaded.");
+    const runId = latest?.summary?.runId;
+    if (runId) {
+      await openAuditRun(runId);
+    } else {
+      // Runs saved before audit history existed.
+      const response = await fetch("/api/schedule/latest/results", { cache: "no-store" });
+      const data = await readJsonResponse(response);
+      if (!response.ok) {
+        throw new Error(data.error || "The scheduled audit results could not be loaded.");
+      }
+      showAuditResults({ ...data, kind: "scheduled" }, { scroll: true });
     }
-
-    clearAuditCompletionBanner();
-    latestResults = Array.isArray(data.events) ? data.events : [];
-    updateDashboardCounts(data, data.pageUrl);
-
-    const scanMetaEl = document.getElementById("scanMeta");
-    if (scanMetaEl) {
-      scanMetaEl.textContent =
-        `Scheduled audit · Scanned ${formatDate(data.scannedAt)} · ${data.pageUrl || ""}`;
-    }
-
-    if (resultsSection) {
-      resultsSection.hidden = false;
-      resultsSection.classList.remove("is-revealing");
-      void resultsSection.offsetWidth;
-      resultsSection.classList.add("is-revealing");
-    }
-
-    renderEvents(true);
-    resultsSection?.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (error) {
     const message = document.createElement("div");
     message.className = "schedule-view-report-error";
@@ -2898,6 +2970,343 @@ async function viewScheduledReport(button) {
     button.textContent = "View Report";
   }
 }
+
+/* Show any audit (manual, scheduled or from history) in the results dashboard */
+
+function describeAuditSource(data) {
+  const kind = data.kind === "scheduled" ? "Scheduled audit" : "Manual audit";
+  return data.runId ? `${kind} #${data.runId}` : kind;
+}
+
+function showAuditResults(data, { scroll = false, animate = true } = {}) {
+  currentAuditData = data;
+  latestResults = Array.isArray(data.events) ? data.events : [];
+  activeChangeTag = null;
+  if (statusFilter) statusFilter.value = "all";
+
+  clearAuditCompletionBanner();
+  updateDashboardCounts(data, data.pageUrl);
+
+  const scanMetaEl = document.getElementById("scanMeta");
+  if (scanMetaEl) {
+    scanMetaEl.textContent =
+      `${describeAuditSource(data)} · Scanned ${formatDate(data.scannedAt)} · ${data.pageUrl || ""}`;
+  }
+
+  renderChangesPanel(data.changes);
+
+  if (resultsSection) {
+    resultsSection.hidden = false;
+    if (animate) {
+      resultsSection.classList.remove("is-revealing");
+      void resultsSection.offsetWidth;
+      resultsSection.classList.add("is-revealing");
+    }
+  }
+
+  renderEvents(animate);
+
+  if (scroll) {
+    resultsSection?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+}
+
+async function openAuditRun(runId, options = { scroll: true }) {
+  const response = await fetch(`/api/history/${encodeURIComponent(runId)}`, { cache: "no-store" });
+  const data = await readJsonResponse(response);
+  if (!response.ok) {
+    throw new Error(data.error || "This audit could not be loaded.");
+  }
+  showAuditResults(data, options);
+  return data;
+}
+
+/* "Changes since last audit" panel */
+
+function formatShortDate(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit"
+  });
+}
+
+function renderChangesPanel(changes) {
+  const panel = document.getElementById("changesPanel");
+  if (!panel) return;
+
+  if (!changes) {
+    panel.hidden = true;
+    panel.innerHTML = "";
+    return;
+  }
+
+  const warningHtml = changes.warning
+    ? `<div class="changes-warning" role="alert"><strong>Check the page:</strong> ${escapeHtml(changes.warning)}</div>`
+    : "";
+
+  if (changes.firstAudit) {
+    panel.hidden = false;
+    panel.innerHTML = `
+      <div class="changes-head">
+        <div>
+          <h3>Changes since last audit</h3>
+          <p class="muted">This is the first saved audit of this page. Changes will appear from the next audit.</p>
+        </div>
+      </div>
+      ${warningHtml}
+    `;
+    return;
+  }
+
+  const counts = changes.counts || {};
+  const since = formatShortDate(changes.comparedTo?.scannedAt);
+
+  if (!changes.totalChanges) {
+    panel.hidden = false;
+    panel.innerHTML = `
+      <div class="changes-head">
+        <div>
+          <h3>Changes since last audit</h3>
+          <p class="muted">No changes since the previous audit${since ? ` (${escapeHtml(since)})` : ""}.</p>
+        </div>
+        <span class="changes-total is-clear">No changes</span>
+      </div>
+      ${warningHtml}
+    `;
+    return;
+  }
+
+  const chips = CHANGE_TYPE_INFO.map(info => {
+    const count = Number(counts[info.type]) || 0;
+    const filterable = info.tag && count > 0;
+    return `
+      <button
+        type="button"
+        class="change-chip is-${info.tone}${count === 0 ? " is-empty" : ""}"
+        ${filterable ? `data-change-tag="${info.tag}"` : `data-change-list="${info.type}"`}
+        ${count === 0 ? "disabled" : ""}
+        aria-pressed="false"
+      >
+        <strong>${count}</strong>
+        <span>${escapeHtml(info.label)}</span>
+      </button>
+    `;
+  }).join("");
+
+  const lists = CHANGE_TYPE_INFO
+    .filter(info => (Number(counts[info.type]) || 0) > 0)
+    .map(info => {
+      const items = changes.items?.[info.type] || [];
+      const more = (Number(counts[info.type]) || 0) - items.length;
+      return `
+        <details class="changes-list" data-change-details="${info.type}">
+          <summary>${escapeHtml(info.label)} (${counts[info.type]})</summary>
+          <ul>
+            ${items.map(item => `
+              <li>
+                <strong>${escapeHtml(cleanDisplay(item.title) || "Untitled event")}</strong>
+                <span>${escapeHtml([cleanDisplay(item.date), cleanDisplay(item.pageLocation)].filter(Boolean).join(" · "))}</span>
+              </li>
+            `).join("")}
+          </ul>
+          ${more > 0 ? `<p class="muted">…and ${more} more.</p>` : ""}
+        </details>
+      `;
+    }).join("");
+
+  panel.hidden = false;
+  panel.innerHTML = `
+    <div class="changes-head">
+      <div>
+        <h3>Changes since last audit</h3>
+        <p class="muted">Compared with the audit of ${escapeHtml(since || "the previous run")}. Click a number to show those events.</p>
+      </div>
+      <span class="changes-total">${changes.totalChanges} change${changes.totalChanges === 1 ? "" : "s"}</span>
+    </div>
+    <div class="change-chips">${chips}</div>
+    ${warningHtml}
+    <div class="changes-lists">${lists}</div>
+  `;
+}
+
+function syncChangeChips() {
+  document.querySelectorAll("#changesPanel [data-change-tag]").forEach(chip => {
+    const active = chip.dataset.changeTag === activeChangeTag;
+    chip.classList.toggle("is-active", active);
+    chip.setAttribute("aria-pressed", String(active));
+  });
+}
+
+document.getElementById("changesPanel")?.addEventListener("click", event => {
+  const tagChip = event.target.closest("[data-change-tag]");
+  if (tagChip) {
+    const tag = tagChip.dataset.changeTag;
+    activeChangeTag = activeChangeTag === tag ? null : tag;
+    if (statusFilter) statusFilter.value = "all";
+    renderEvents(false);
+    syncChangeChips();
+    if (activeChangeTag) {
+      document.querySelector(".filter-row")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    return;
+  }
+
+  const listChip = event.target.closest("[data-change-list]");
+  if (listChip) {
+    const details = document.querySelector(`[data-change-details="${listChip.dataset.changeList}"]`);
+    if (details) {
+      details.open = true;
+      details.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+});
+
+/* Audit history */
+
+function summarizeRunChanges(run) {
+  const changes = run.changes;
+  if (!changes) return "—";
+  if (changes.firstAudit) return "First audit";
+  if (!changes.totalChanges) return "No changes";
+
+  const counts = changes.counts || {};
+  const parts = [];
+  if (counts.newlyExpired) parts.push(`${counts.newlyExpired} newly expired`);
+  if (counts.linksBroken) parts.push(`${counts.linksBroken} link${counts.linksBroken === 1 ? "" : "s"} broke`);
+  if (counts.newEvents) parts.push(`${counts.newEvents} new`);
+  if (counts.removedEvents) parts.push(`${counts.removedEvents} removed`);
+  if (counts.linksFixed) parts.push(`${counts.linksFixed} fixed`);
+  return parts.join(" · ");
+}
+
+function renderHistory(data) {
+  const section = document.getElementById("historySection");
+  const list = document.getElementById("historyList");
+  if (!section || !list) return;
+
+  if (!data?.available) {
+    section.hidden = true;
+    return;
+  }
+
+  section.hidden = false;
+  const intro = document.getElementById("historyIntro");
+  if (intro && data.limit) {
+    intro.textContent =
+      `The latest ${data.limit} manual and scheduled audits, newest first. Open any audit to see its full report and what changed.`;
+  }
+
+  const runs = Array.isArray(data.runs) ? data.runs : [];
+  if (!runs.length) {
+    list.innerHTML = `<div class="empty-state">No audits yet. Run an audit and it will appear here.</div>`;
+    return;
+  }
+
+  list.innerHTML = `
+    <div class="history-row history-row-head" aria-hidden="true">
+      <span>Audit</span>
+      <span>Type</span>
+      <span>Events</span>
+      <span>Expired</span>
+      <span>Link issues</span>
+      <span>Changes</span>
+      <span></span>
+    </div>
+    ${runs.map(run => `
+      <div class="history-row${run.changes?.warning ? " has-warning" : ""}">
+        <span class="history-when">
+          <strong>${escapeHtml(formatShortDate(run.scannedAt || run.createdAt))}</strong>
+          <small>#${run.id}</small>
+        </span>
+        <span><span class="history-kind is-${run.kind === "scheduled" ? "scheduled" : "manual"}">${run.kind === "scheduled" ? "Scheduled" : "Manual"}</span></span>
+        <span class="history-num" data-label="Events">${run.total}</span>
+        <span class="history-num${run.expired > 0 ? " is-bad" : ""}" data-label="Expired">${run.expired}</span>
+        <span class="history-num${run.linkIssues > 0 ? " is-bad" : ""}" data-label="Link issues">${run.linkIssues}</span>
+        <span class="history-changes" data-label="Changes">${escapeHtml(summarizeRunChanges(run))}${run.changes?.warning ? ` <span class="history-warning" title="${escapeHtml(run.changes.warning)}">Check page</span>` : ""}</span>
+        <span class="history-action">
+          <button type="button" class="secondary-button history-open" data-run-id="${run.id}">View</button>
+        </span>
+      </div>
+    `).join("")}
+  `;
+}
+
+function renderLastAuditCard(runs) {
+  const card = document.getElementById("lastAuditCard");
+  if (!card) return;
+
+  const last = Array.isArray(runs) ? runs[0] : null;
+  if (!last) {
+    card.hidden = true;
+    return;
+  }
+
+  card.hidden = false;
+  card.innerHTML = `
+    <div class="last-audit-head">
+      <div>
+        <p class="last-audit-label">Latest audit</p>
+        <p class="last-audit-when">${escapeHtml(formatShortDate(last.scannedAt || last.createdAt))} · ${last.kind === "scheduled" ? "Scheduled" : "Manual"}</p>
+      </div>
+      <button type="button" class="secondary-button history-open" data-run-id="${last.id}">View report</button>
+    </div>
+    <div class="last-audit-stats">
+      <span><strong>${last.total}</strong> events</span>
+      <span class="${last.expired > 0 ? "is-bad" : ""}"><strong>${last.expired}</strong> expired</span>
+      <span class="${last.linkIssues > 0 ? "is-bad" : ""}"><strong>${last.linkIssues}</strong> link issues</span>
+    </div>
+    <p class="last-audit-changes">${escapeHtml(summarizeRunChanges(last))}</p>
+  `;
+}
+
+async function loadHistory() {
+  try {
+    const response = await fetch("/api/history", { cache: "no-store" });
+    const data = await readJsonResponse(response);
+    if (!response.ok) throw new Error(data.error || "Audit history could not be loaded.");
+    auditHistoryRuns = Array.isArray(data.runs) ? data.runs : [];
+    renderHistory(data);
+    renderLastAuditCard(auditHistoryRuns);
+  } catch (error) {
+    const list = document.getElementById("historyList");
+    const section = document.getElementById("historySection");
+    if (list && section && !section.hidden) {
+      list.innerHTML = `<div class="empty-state">${escapeHtml(error.message || "Audit history could not be loaded.")}</div>`;
+    }
+  }
+}
+
+document.addEventListener("click", async event => {
+  const button = event.target.closest(".history-open[data-run-id]");
+  if (!button) return;
+
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = "Loading…";
+  try {
+    await openAuditRun(button.dataset.runId);
+  } catch (error) {
+    window.alert(error.message || "This audit could not be loaded.");
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
+});
+
+document.getElementById("historyRefreshButton")?.addEventListener("click", async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  button.textContent = "Refreshing…";
+  await loadHistory();
+  button.disabled = false;
+  button.textContent = "Refresh";
+});
 
 async function pollLatestScheduledScan() {
   try {
@@ -2910,6 +3319,15 @@ async function pollLatestScheduledScan() {
 
     if (data.latest) {
       renderModernEmailStatusCard(data.latest);
+
+      // A scheduled audit just finished: show it in the history.
+      const finishedKey = data.latest.status !== "running"
+        ? `${data.latest.status}-${data.latest.completedAt || ""}`
+        : "";
+      if (finishedKey && lastSeenScheduledRunKey && finishedKey !== lastSeenScheduledRunKey) {
+        loadHistory();
+      }
+      if (finishedKey) lastSeenScheduledRunKey = finishedKey;
     }
 
     renderTriggerWarning(data);
@@ -3022,18 +3440,8 @@ scanButton?.addEventListener("click", async () => {
       throw new Error(data.error || "The scan failed.");
     }
 
-    latestResults = Array.isArray(data.events) ? data.events : [];
-
-    updateDashboardCounts(data, url);
-
-    if (resultsSection) {
-      resultsSection.hidden = false;
-      resultsSection.classList.remove("is-revealing");
-      void resultsSection.offsetWidth;
-      resultsSection.classList.add("is-revealing");
-    }
-
-    renderEvents(true);
+    showAuditResults({ ...data, kind: data.kind || "manual" });
+    loadHistory();
 
     if (scanMessage) {
       scanMessage.textContent = "";
@@ -3057,7 +3465,10 @@ scanButton?.addEventListener("click", async () => {
   }
 });
 
-statusFilter?.addEventListener("change", () => renderEvents(false));
+statusFilter?.addEventListener("change", () => {
+  activeChangeTag = null;
+  renderEvents(false);
+});
 exportButton?.addEventListener("click", exportResults);
 
 /* Schedule form (Gmail-style chips) */
@@ -3240,6 +3651,14 @@ async function loadSchedule() {
     }
 
     const savedSchedule = data.schedule || null;
+
+    const recipientHint = document.getElementById("recipientHint");
+    if (recipientHint) {
+      const domains = Array.isArray(data.allowedEmailDomains) ? data.allowedEmailDomains : [];
+      recipientHint.textContent = domains.length
+        ? `Type an email and press Enter, Tab, or comma to add it. Only addresses at ${domains.map(d => "@" + d).join(", ")} can receive reports.`
+        : "Type an email and press Enter, Tab, or comma to add a chip. Click × to remove.";
+    }
 
     // Always start from a clean form after a page load / refresh.
     resetScheduleForm();
@@ -3445,9 +3864,63 @@ scheduleFrequency?.addEventListener(
 
 /* Load saved schedule when the page opens */
 
-updateScheduleFields();
-loadSchedule();
-setInterval(pollLatestScheduledScan, 5000);
+async function checkSession() {
+  try {
+    const response = await nativeFetch("/api/session", { cache: "no-store" });
+    if (!response.ok) return { ok: true, authEnabled: false };
+    const session = await response.json();
+    if (session.authEnabled && !session.authenticated) {
+      redirectToLogin();
+      return { ok: false };
+    }
+    return { ok: true, authEnabled: Boolean(session.authEnabled) };
+  } catch {
+    // If the check itself fails, show the app; API calls still need a session.
+    return { ok: true, authEnabled: false };
+  }
+}
+
+function setupSignOut(authEnabled) {
+  const button = document.getElementById("signOutButton");
+  if (!button) return;
+  button.hidden = !authEnabled;
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    await nativeFetch("/api/logout", { method: "POST" }).catch(() => {});
+    window.location.replace("/login.html");
+  });
+}
+
+// Opened from an email link such as /?run=42: show that audit.
+async function openRunFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const runId = params.get("run");
+  if (!runId) return;
+  try {
+    await openAuditRun(runId, { scroll: true });
+  } catch (error) {
+    if (scanMessage) {
+      scanMessage.className = "scan-message error";
+      scanMessage.textContent = error.message || "That audit could not be opened.";
+    }
+  }
+}
+
+async function startApp() {
+  const session = await checkSession();
+  if (!session.ok) return;
+
+  document.documentElement.classList.remove("auth-pending");
+  setupSignOut(session.authEnabled);
+
+  updateScheduleFields();
+  loadSchedule();
+  await loadHistory();
+  openRunFromUrl();
+  setInterval(pollLatestScheduledScan, 5000);
+}
+
+startApp();
 // Coming back with the browser's Back button can restore the old page from
 // cache (including typed values); reset the form in that case as well.
 window.addEventListener("pageshow", event => {

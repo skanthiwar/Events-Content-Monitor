@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="auth-pending">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -31,9 +31,15 @@
         <h1>Events Content Monitor</h1>
       </div>
 
-      <div class="header-meta">
-        <span class="header-indicator"></span>
-        <span>Audit Workspace</span>
+      <div class="header-actions">
+        <div class="header-meta">
+          <span class="header-indicator"></span>
+          <span>Audit Workspace</span>
+        </div>
+
+        <button id="signOutButton" class="header-signout" type="button" hidden>
+          Sign out
+        </button>
       </div>
     </header>
 
@@ -116,6 +122,9 @@
 
       <div id="scanMessage" class="scan-message" role="status"
            aria-live="polite"></div>
+
+      <!-- Latest audit summary (filled from the audit history) -->
+      <div id="lastAuditCard" class="last-audit-card" hidden></div>
     </section>
 
     <!-- Scheduled Audits -->
@@ -155,7 +164,7 @@
               autocomplete="off"
             />
           </div>
-          <p class="field-hint">
+          <p id="recipientHint" class="field-hint">
             Type an email and press Enter, Tab, or comma to add a chip. Click × to remove.
           </p>
         </div>
@@ -280,6 +289,25 @@
            aria-live="polite"></div>
     </section>
 
+    <!-- Audit History -->
+    <section id="historySection" class="history-panel" aria-labelledby="historyHeading" hidden>
+      <div class="history-heading">
+        <div>
+          <p class="eyebrow green">AUDIT HISTORY</p>
+          <h2 id="historyHeading">Recent Audits</h2>
+          <p id="historyIntro" class="muted">
+            Manual and scheduled audits, newest first. Open any audit to see its full report and what changed.
+          </p>
+        </div>
+
+        <button id="historyRefreshButton" class="secondary-button" type="button">
+          Refresh
+        </button>
+      </div>
+
+      <div id="historyList" class="history-list" aria-live="polite"></div>
+    </section>
+
     <!-- Audit Results -->
     <section id="resultsSection" class="results-section" hidden>
 
@@ -325,7 +353,15 @@
           <strong id="upcomingCount">0</strong>
         </article>
 
+        <article class="stat-card link-stat">
+          <span>Link Issues</span>
+          <strong id="linkIssueCount">0</strong>
+        </article>
+
       </div>
+
+      <!-- Changes since the previous audit -->
+      <div id="changesPanel" class="changes-panel" hidden></div>
 
       <!-- Event Listing -->
       <div class="filter-row">
@@ -340,6 +376,8 @@
           <option value="all">All statuses</option>
           <option value="expired">Expired</option>
           <option value="upcoming">Upcoming</option>
+          <option value="link-issues">Link issues</option>
+          <option value="changed">Changed since last audit</option>
         </select>
       </div>
 
