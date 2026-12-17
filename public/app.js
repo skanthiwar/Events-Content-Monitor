@@ -66,6 +66,7 @@ let lastRenderedRunKey = "";
 let scanStageTimer = null;
 let resultsSearchQuery = "";
 let activeChangeTag = null;
+let linkIssuesOnly = false; // opened from the "Link Issues" stat card
 let currentAuditData = null;
 let auditHistoryRuns = [];
 let lastSeenScheduledRunKey = "";
@@ -509,9 +510,6 @@ function ensureResultsToolbarExtras() {
     <button type="button" class="results-filter-pill is-upcoming-pill" data-filter-value="upcoming">
       Upcoming <span class="pill-count" data-pill-count="upcoming">0</span>
     </button>
-    <button type="button" class="results-filter-pill is-link-pill" data-filter-value="link-issues">
-      Link issues <span class="pill-count" data-pill-count="link-issues">0</span>
-    </button>
     <button type="button" class="results-filter-pill is-changed-pill" data-filter-value="changed">
       Changed <span class="pill-count" data-pill-count="changed">0</span>
     </button>
@@ -537,6 +535,7 @@ function ensureResultsToolbarExtras() {
     if (!pill || !statusFilter) return;
     statusFilter.value = pill.dataset.filterValue;
     activeChangeTag = null;
+    linkIssuesOnly = false;
     renderEvents(false);
   });
 
@@ -559,7 +558,6 @@ function syncResultsFilterUi() {
     all: allCount,
     expired: expiredCount,
     upcoming: upcomingCount,
-    "link-issues": latestResults.filter(hasLinkIssue).length,
     changed: latestResults.filter(hasChanges).length
   };
 
@@ -569,7 +567,7 @@ function syncResultsFilterUi() {
   });
 
   pillsWrap.querySelectorAll("[data-filter-value]").forEach(btn => {
-    const isActive = !activeChangeTag && btn.getAttribute("data-filter-value") === activeFilter;
+    const isActive = !activeChangeTag && !linkIssuesOnly && btn.getAttribute("data-filter-value") === activeFilter;
     btn.classList.toggle("is-active", isActive);
     btn.setAttribute("aria-pressed", String(isActive));
   });
@@ -900,6 +898,37 @@ function addResultsUiStyles() {
 
     .results-section .stat-card.link-stat strong {
       color: #A96716 !important;
+    }
+
+    .results-section .stat-card.link-stat.is-clickable {
+      cursor: pointer;
+      transition: transform 0.18s ease, box-shadow 0.18s ease;
+    }
+
+    .results-section .stat-card.link-stat.is-clickable:hover,
+    .results-section .stat-card.link-stat.is-clickable:focus-visible {
+      transform: translateY(-2px);
+      box-shadow: 0 10px 24px rgba(169, 103, 22, 0.16) !important;
+      outline: none;
+    }
+
+    .results-section .stat-card.link-stat .link-stat-hint {
+      display: none;
+      margin-top: 4px;
+      font-size: 12px;
+      font-weight: 700;
+      line-height: 1.3;
+      color: #A96716 !important;
+      font-style: normal;
+    }
+
+    .results-section .stat-card.link-stat.is-clickable .link-stat-hint {
+      display: block;
+    }
+
+    .results-section .stat-card.link-stat.is-active {
+      border-color: #A96716 !important;
+      box-shadow: 0 0 0 2px rgba(169, 103, 22, 0.28) !important;
     }
 
     .results-section .filter-row {
@@ -1355,9 +1384,9 @@ function addResultsUiStyles() {
       }
 
       .results-section .filter-row {
-        position: sticky !important;
-        top: 8px !important;
-        z-index: 25 !important;
+        position: static !important;
+        top: auto !important;
+        z-index: auto !important;
         padding: 10px 12px !important;
         gap: 8px;
         background: rgba(244, 249, 245, 0.96) !important;
@@ -1491,9 +1520,9 @@ function addResultsUiStyles() {
       }
 
       .results-section .filter-row {
-        position: sticky !important;
-        top: 6px !important;
-        z-index: 25 !important;
+        position: static !important;
+        top: auto !important;
+        z-index: auto !important;
         padding: 9px 10px !important;
       }
 
@@ -2340,7 +2369,7 @@ function renderEvents(animateCards = false) {
       const normalizedStatus = event.status === "expired" ? "expired" : "upcoming";
       if (activeChangeTag) {
         if (!getChangeTags(event).includes(activeChangeTag)) return false;
-      } else if (filter === "link-issues") {
+      } else if (linkIssuesOnly) {
         if (!hasLinkIssue(event)) return false;
       } else if (filter === "changed") {
         if (!hasChanges(event)) return false;
@@ -2367,7 +2396,8 @@ function renderEvents(animateCards = false) {
       return haystack.includes(query);
     });
 
-  renderLinkIssueSummary(filter === "link-issues" && !activeChangeTag);
+  renderLinkIssueSummary(linkIssuesOnly && !activeChangeTag);
+  syncLinkStatCard();
 
   if (!events.length) {
     eventList.innerHTML =
@@ -3130,6 +3160,7 @@ function showAuditResults(data, { scroll = false, animate = true } = {}) {
   currentAuditData = data;
   latestResults = Array.isArray(data.events) ? data.events : [];
   activeChangeTag = null;
+  linkIssuesOnly = false;
   if (statusFilter) statusFilter.value = "all";
 
   clearAuditCompletionBanner();
@@ -3296,6 +3327,7 @@ document.getElementById("changesPanel")?.addEventListener("click", event => {
   if (tagChip) {
     const tag = tagChip.dataset.changeTag;
     activeChangeTag = activeChangeTag === tag ? null : tag;
+    linkIssuesOnly = false;
     if (statusFilter) statusFilter.value = "all";
     renderEvents(false);
     syncChangeChips();
@@ -3633,8 +3665,62 @@ scanButton?.addEventListener("click", async () => {
   }
 });
 
+/* "Link Issues" stat card: click to list only the cards with a broken link */
+
+function syncLinkStatCard() {
+  const card = document.querySelector(".stat-card.link-stat");
+  if (!card) return;
+  const count = latestResults.filter(hasLinkIssue).length;
+  if (!count && linkIssuesOnly) linkIssuesOnly = false;
+  card.classList.toggle("is-clickable", count > 0);
+  card.classList.toggle("is-active", linkIssuesOnly);
+  let hint = card.querySelector(".link-stat-hint");
+  if (!hint) {
+    hint = document.createElement("em");
+    hint.className = "link-stat-hint";
+    card.appendChild(hint);
+  }
+  hint.textContent = linkIssuesOnly ? "Show all events ✕" : "View list →";
+  if (count > 0) {
+    card.setAttribute("role", "button");
+    card.setAttribute("tabindex", "0");
+    card.setAttribute("aria-pressed", String(linkIssuesOnly));
+    card.title = linkIssuesOnly ? "Show all events" : "Show only events with link issues";
+  } else {
+    card.removeAttribute("role");
+    card.removeAttribute("tabindex");
+    card.removeAttribute("aria-pressed");
+    card.removeAttribute("title");
+  }
+}
+
+function toggleLinkIssuesOnly() {
+  if (!latestResults.some(hasLinkIssue)) return;
+  linkIssuesOnly = !linkIssuesOnly;
+  activeChangeTag = null;
+  if (statusFilter) statusFilter.value = "all";
+  renderEvents(false);
+  syncChangeChips();
+  if (linkIssuesOnly) {
+    document.getElementById("linkIssueSummary")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+}
+
+(function setupLinkStatCard() {
+  const card = document.querySelector(".stat-card.link-stat");
+  if (!card) return;
+  card.addEventListener("click", toggleLinkIssuesOnly);
+  card.addEventListener("keydown", event => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      toggleLinkIssuesOnly();
+    }
+  });
+})();
+
 statusFilter?.addEventListener("change", () => {
   activeChangeTag = null;
+  linkIssuesOnly = false;
   renderEvents(false);
 });
 exportButton?.addEventListener("click", exportResults);

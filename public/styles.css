@@ -3339,121 +3339,6 @@ a:focus-visible {
   border: 1px solid #CDE2D2;
 }
 
-/* Sign-in page */
-.login-page {
-  min-height: 100vh;
-  background:
-    radial-gradient(circle at 15% 10%, rgba(160, 232, 112, 0.16), transparent 40%),
-    linear-gradient(160deg, #06452F 0%, #00573D 55%, #0B6848 100%);
-}
-
-.login-shell {
-  min-height: 100vh;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px 16px;
-}
-
-.login-card {
-  width: min(100%, 440px);
-  padding: 32px 30px 26px;
-  border-radius: 18px;
-  background: var(--surface);
-  box-shadow: 0 24px 60px rgba(3, 30, 20, 0.35);
-}
-
-.login-brand {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.login-logo {
-  flex: 0 0 auto;
-  display: inline-flex;
-  padding: 6px 8px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: #FFFFFF;
-}
-
-.login-logo img {
-  display: block;
-  width: 64px;
-  height: auto;
-}
-
-.login-brand .eyebrow {
-  margin-bottom: 2px;
-}
-
-.login-brand h1 {
-  margin: 0;
-  color: var(--green-dark);
-  font-family: var(--font-heading);
-  font-size: 24px;
-  line-height: 1.2;
-}
-
-.login-intro {
-  margin: 18px 0 20px;
-  font-size: 14px;
-}
-
-.login-form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.login-form label {
-  color: var(--text);
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.login-password-row {
-  display: flex;
-  gap: 8px;
-}
-
-.login-password-row input {
-  flex: 1 1 auto;
-}
-
-.login-toggle {
-  min-height: 44px;
-  border-color: var(--line-dark);
-  background: var(--surface-soft);
-  color: var(--green-dark);
-  box-shadow: none;
-}
-
-.login-toggle:hover {
-  border-color: var(--green);
-  background: var(--surface-green);
-  color: var(--green-dark);
-  box-shadow: none;
-}
-
-.login-submit {
-  width: 100%;
-  max-width: none;
-  margin-top: 8px;
-  min-height: 46px;
-}
-
-.login-footnote {
-  margin: 22px 0 0;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
-  color: var(--subtle);
-  font-size: 12px;
-  text-align: center;
-  letter-spacing: 0.4px;
-}
-
 /* Responsive */
 @media (max-width: 1200px) {
   .history-row {
@@ -3566,9 +3451,6 @@ a:focus-visible {
     padding: 16px;
   }
 
-  .login-card {
-    padding: 26px 20px 20px;
-  }
 }
 
 @media (max-width: 375px) {
@@ -3733,52 +3615,6 @@ a:focus-visible {
   font-size: 13px;
 }
 
-/* Sign-in page mark (no brand logo, to avoid looking like a copied login page) */
-.login-mark {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 52px;
-  height: 52px;
-  border-radius: 14px;
-  background: var(--surface-green);
-  color: var(--green);
-  font-size: 24px;
-  font-weight: 700;
-}
-
-/* Locked User ID on the sign-in page */
-.login-user-row {
-  position: relative;
-  margin-bottom: 8px;
-}
-
-.login-user-row input {
-  width: 100%;
-  padding-right: 40px;
-  border-color: var(--line);
-  background: var(--surface-soft);
-  color: var(--muted);
-  font-weight: 600;
-  cursor: not-allowed;
-}
-
-.login-user-row input:focus {
-  box-shadow: none;
-  border-color: var(--line);
-}
-
-.login-user-lock {
-  position: absolute;
-  top: 50%;
-  right: 13px;
-  transform: translateY(-50%);
-  font-size: 14px;
-  opacity: 0.6;
-  pointer-events: none;
-}
-
 /* "View more" under Recent Audits */
 .history-more {
   display: flex;
@@ -3800,4 +3636,55 @@ a:focus-visible {
     width: 100%;
     max-width: none;
   }
+}
+
+/* ---------- Small-screen header fixes ---------- */
+
+/* Very small phones: keep logo, title and Sign out on one row */
+@media (max-width: 375px) {
+  .topbar {
+    flex-wrap: nowrap;
+  }
+
+  .topbar .brand-mark {
+    max-width: 72px !important;
+    height: 32px !important;
+  }
+
+  .topbar .brand-content {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .topbar .header-actions {
+    flex: 0 0 auto;
+  }
+
+  .topbar .header-signout {
+    min-height: 32px;
+    padding: 5px 10px;
+    font-size: 12px;
+  }
+}
+
+/* Phones held sideways: a pinned header would cover too much of the screen */
+@media (max-height: 500px) and (orientation: landscape) {
+  .topbar {
+    position: relative;
+  }
+}
+
+/* URL row: when the panel is narrow, put the button under the field
+   instead of squeezing the field */
+.url-row {
+  flex-wrap: wrap;
+}
+
+.url-row input {
+  flex: 999 1 260px;
+}
+
+.url-row #scanButton {
+  flex: 1 0 auto;
+  max-width: 100%;
 }

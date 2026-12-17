@@ -4,66 +4,128 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="robots" content="noindex" />
+  <meta name="theme-color" content="#06452f" />
   <title>Sign in · Events Content Monitor</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/login.css" />
 </head>
 
-<body class="login-page">
-  <main class="login-shell">
-    <section class="login-card" aria-labelledby="loginHeading">
-      <div class="login-brand">
-        <span class="login-mark" aria-hidden="true">✓</span>
-        <div>
-          <p class="eyebrow green">INTERNAL AUDIT TOOL</p>
-          <h1 id="loginHeading">Events Content Monitor</h1>
+<body>
+  <main class="auth">
+
+    <!-- Left: animated product preview (decorative) -->
+    <section class="showcase" aria-label="About Events Content Monitor">
+      <span class="orb orb-a" aria-hidden="true"></span>
+      <span class="orb orb-b" aria-hidden="true"></span>
+      <span class="orb orb-c" aria-hidden="true"></span>
+
+      <div class="showcase-top">
+        <span class="pulse-dot" aria-hidden="true"></span>
+        Internal audit tool
+      </div>
+
+      <div>
+        <h2>Every event listing,<br /><span>checked automatically.</span></h2>
+        <p class="showcase-lead">
+          Find expired events and broken registration links, see what changed since the last audit,
+          and get the report by email on schedule.
+        </p>
+      </div>
+
+      <div class="preview" aria-hidden="true">
+        <div class="preview-head">
+          <strong>Audit in progress</strong>
+          <span class="badge-live">Live</span>
+        </div>
+        <div class="scan-rows">
+          <div class="scan-row"><span class="row-lines"><i></i><i></i></span><span class="row-status ok">Upcoming</span></div>
+          <div class="scan-row"><span class="row-lines"><i></i><i></i></span><span class="row-status ok">Link OK</span></div>
+          <div class="scan-row"><span class="row-lines"><i></i><i></i></span><span class="row-status warn">Expired</span></div>
+          <div class="scan-row"><span class="row-lines"><i></i><i></i></span><span class="row-status ok">Upcoming</span></div>
+        </div>
+        <div class="preview-stats">
+          <div><b>Events</b><span>scanned</span></div>
+          <div><b>Links</b><span>checked</span></div>
+          <div><b>Changes</b><span>tracked</span></div>
         </div>
       </div>
 
-      <p class="muted login-intro">
-        Enter your password to open the audit workspace.
-      </p>
+      <ul class="features">
+        <li>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+          Expired event detection
+        </li>
+        <li>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+          Registration link checks
+        </li>
+        <li>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+          Scheduled email reports
+        </li>
+      </ul>
+    </section>
 
-      <form id="loginForm" class="login-form" novalidate>
-        <label for="userId">User ID</label>
-        <div class="login-user-row">
-          <input
-            id="userId"
-            name="username"
-            type="text"
-            value="swapnilk"
-            autocomplete="username"
-            readonly
-            aria-readonly="true"
-            tabindex="-1"
-          />
-          <span class="login-user-lock" aria-hidden="true">🔒</span>
-        </div>
+    <!-- Right: sign-in -->
+    <section class="panel">
+      <div class="card" id="card">
+        <span class="app-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+        </span>
 
-        <label for="password">Password</label>
-        <div class="login-password-row">
-          <input
-            id="password"
-            name="password"
-            type="password"
-            autocomplete="current-password"
-            required
-            autofocus
-          />
-          <button id="togglePassword" class="login-toggle" type="button" aria-label="Show password" aria-pressed="false">
-            Show
+        <h1>Welcome back</h1>
+        <p class="card-sub">Sign in to the Events Content Monitor workspace.</p>
+
+        <form id="loginForm" novalidate>
+          <label class="field-label" for="userId">User ID</label>
+          <div class="user-chip">
+            <span class="avatar" id="avatar" aria-hidden="true">S</span>
+            <div style="flex:1 1 auto;min-width:0">
+              <input
+                id="userId"
+                name="username"
+                type="text"
+                value="swapnilk"
+                autocomplete="username"
+                readonly
+                aria-readonly="true"
+                tabindex="-1"
+              />
+              <small>Signed-in user for this workspace</small>
+            </div>
+            <svg class="lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Locked"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+          </div>
+
+          <label class="field-label" for="password">Password</label>
+          <div class="password-wrap" id="passwordWrap">
+            <input
+              id="password"
+              name="password"
+              type="password"
+              autocomplete="current-password"
+              placeholder="Enter your password"
+              required
+              autofocus
+              aria-describedby="loginHint"
+            />
+            <button class="eye" id="togglePassword" type="button" aria-label="Show password" aria-pressed="false">
+              <svg class="eye-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+              <svg class="eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 19c-6.5 0-10-7-10-7a18.5 18.5 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c6.5 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><path d="M1 1l22 22"/></svg>
+            </button>
+          </div>
+          <p class="hint" id="loginHint" role="alert" aria-live="assertive"></p>
+
+          <button class="submit" id="loginButton" type="submit">
+            <span class="spinner" aria-hidden="true"></span>
+            <span id="loginButtonText">Sign in</span>
+            <span class="arrow" aria-hidden="true">→</span>
           </button>
+        </form>
+
+        <div class="card-foot">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          Read-only monitoring · For internal team use only
         </div>
-
-        <button id="loginButton" class="login-submit" type="submit">
-          Sign in <span aria-hidden="true">→</span>
-        </button>
-
-        <p id="loginMessage" class="scan-message error" role="alert" aria-live="assertive"></p>
-      </form>
-
-      <p class="login-footnote">
-        Read-only content monitoring · For internal team use only
-      </p>
+      </div>
     </section>
   </main>
 
@@ -76,14 +138,29 @@
         ? rawNext
         : "/";
 
+      const card = document.getElementById("card");
       const form = document.getElementById("loginForm");
       const input = document.getElementById("password");
+      const wrap = document.getElementById("passwordWrap");
+      const hint = document.getElementById("loginHint");
       const button = document.getElementById("loginButton");
-      const message = document.getElementById("loginMessage");
+      const buttonText = document.getElementById("loginButtonText");
       const toggle = document.getElementById("togglePassword");
-      const buttonHtml = button.innerHTML;
+      const userId = document.getElementById("userId");
+      const avatar = document.getElementById("avatar");
 
-      // Already signed in, or login is turned off: go straight to the app.
+      function setHint(text, kind) {
+        hint.textContent = text || "";
+        hint.className = "hint" + (kind ? " " + kind : "");
+        wrap.classList.toggle("is-invalid", kind === "error");
+      }
+
+      function setUser(id) {
+        userId.value = id;
+        avatar.textContent = (id || "?").charAt(0);
+      }
+
+      // Already signed in, or sign-in turned off: go straight to the app.
       fetch("/api/session", { cache: "no-store" })
         .then(response => response.json())
         .then(session => {
@@ -91,33 +168,53 @@
             window.location.replace(next);
             return;
           }
-          if (session.userId) {
-            document.getElementById("userId").value = session.userId;
-          }
+          if (session.userId) setUser(session.userId);
         })
         .catch(() => {});
 
       toggle.addEventListener("click", () => {
         const show = input.type === "password";
         input.type = show ? "text" : "password";
-        toggle.textContent = show ? "Hide" : "Show";
         toggle.setAttribute("aria-pressed", String(show));
         toggle.setAttribute("aria-label", show ? "Hide password" : "Show password");
         input.focus();
       });
 
+      // Warn when Caps Lock is on (a common reason for "wrong password").
+      function checkCaps(event) {
+        if (!event.getModifierState) return;
+        if (event.getModifierState("CapsLock")) {
+          setHint("Caps Lock is on.", "caps");
+        } else if (hint.classList.contains("caps")) {
+          setHint("");
+        }
+      }
+      input.addEventListener("keydown", checkCaps);
+      input.addEventListener("keyup", checkCaps);
+      input.addEventListener("input", () => {
+        if (hint.classList.contains("error")) setHint("");
+      });
+
+      function fail(message) {
+        setHint(message, "error");
+        card.classList.remove("shake");
+        void card.offsetWidth;
+        card.classList.add("shake");
+        input.select();
+      }
+
       form.addEventListener("submit", async event => {
         event.preventDefault();
-        message.textContent = "";
 
         if (!input.value) {
-          message.textContent = "Enter your password.";
-          input.focus();
+          fail("Enter your password.");
           return;
         }
 
         button.disabled = true;
-        button.textContent = "Signing in…";
+        button.classList.add("is-loading");
+        buttonText.textContent = "Signing in…";
+        setHint("");
 
         try {
           const response = await fetch("/api/login", {
@@ -131,12 +228,13 @@
             throw new Error(data.error || "Sign-in failed. Please try again.");
           }
 
+          buttonText.textContent = "Signed in";
           window.location.replace(next);
         } catch (error) {
-          message.textContent = error.message || "Sign-in failed. Please try again.";
-          input.select();
+          fail(error.message || "Sign-in failed. Please try again.");
           button.disabled = false;
-          button.innerHTML = buttonHtml;
+          button.classList.remove("is-loading");
+          buttonText.textContent = "Sign in";
         }
       });
     })();
