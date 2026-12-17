@@ -169,11 +169,14 @@ All services run on free tiers. The only external dependency is the SMTP mail se
 event-audit-tool/
 ├── api/
 │   └── index.js                 # Vercel entry point (exports the Express app)
-├── assets/                      # Logos / favicon
+├── assets/                      # Logos / favicon (signed-in users only)
+├── views/
+│   └── index.html               # Dashboard UI, sent by the server only after sign-in
 ├── public/
-│   ├── index.html               # UI
+│   ├── login.html / login.css   # Sign-in page (no branding)
 │   ├── styles.css
-│   └── app.js                   # Frontend logic (audit, results, exports, schedule UI)
+│   ├── app.js                   # Frontend logic (audit, results, exports, schedule UI)
+│   └── robots.txt               # Asks search engines not to index the tool
 ├── .github/workflows/
 │   └── scheduled-audit-trigger.yml   # Backup trigger (GitHub Actions)
 ├── server.js                    # Express API, scanner, scheduler, email, reports

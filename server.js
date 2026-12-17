@@ -49,6 +49,12 @@ try {
   console.error("Failed to create working directories:", err.message);
 }
 
+// Ask search engines not to index any part of this internal tool.
+app.use((req, res, next) => {
+  res.set("X-Robots-Tag", "noindex, nofollow");
+  next();
+});
+
 const jsonDefault = express.json({ limit: "1mb" });
 const jsonExport = express.json({ limit: "4mb" });
 app.use((req, res, next) => (req.path === "/api/export" ? jsonExport : jsonDefault)(req, res, next));
@@ -207,10 +213,37 @@ app.use("/api", (req, res, next) => {
   });
 });
 
+// The branded dashboard is sent only to signed-in users. Everyone else,
+// including link scanners, gets the plain sign-in page. Showing a company's
+// branding next to a password form on a vercel.app address is what made
+// Google Safe Browsing flag the site as phishing.
+const DASHBOARD_FILE = path.join(__dirname, "views", "index.html");
+
+function sendDashboard(req, res) {
+  res.set("Cache-Control", "no-store");
+  if (!hasValidSession(req)) {
+    const target = req.originalUrl.replace(/^\/index\.html/, "/");
+    const next = target === "/" ? "" : `?next=${encodeURIComponent(target)}`;
+    return res.redirect(302, `/login${next}`);
+  }
+  return res.sendFile(DASHBOARD_FILE);
+}
+
+app.get(["/", "/index.html"], sendDashboard);
+
 app.use(express.static(path.join(__dirname, "public")));
+
+// Logos and other brand files are for signed-in users only.
+app.use("/assets", (req, res, next) => {
+  if (hasValidSession(req)) return next();
+  res.set("Cache-Control", "no-store");
+  return res.status(401).end();
+});
 app.use("/assets", express.static(path.join(__dirname, "assets")));
+
+// Neutral favicon request (the dashboard sets its own icon after sign-in).
 app.get("/favicon.ico", (req, res) => {
-  res.redirect(302, "/assets/SP-Logo-Secondary.gif");
+  res.status(204).end();
 });
 
 /* =========================================================
