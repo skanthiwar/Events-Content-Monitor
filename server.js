@@ -56,10 +56,12 @@ app.use(express.json({ limit: "1mb" }));
    Turned on by setting APP_PASSWORD. Every /api/ route except the ones
    listed in PUBLIC_API_PATHS needs a signed session cookie. On Vercel the
    page files are served directly by Vercel, so the page itself checks
-   /api/session and sends signed-out visitors to /login.html.
+   /api/session and sends signed-out visitors to /login.
 ========================================================= */
 
 const APP_PASSWORD = String(process.env.APP_PASSWORD || "");
+// Shown (read-only) on the sign-in page; only the password is checked.
+const APP_USER_ID = String(process.env.APP_USER_ID || "swapnilk").trim() || "swapnilk";
 const AUTH_ENABLED = APP_PASSWORD.length > 0;
 const SESSION_COOKIE = "ecm_session";
 const SESSION_TTL_MS = Math.max(1, Number(process.env.SESSION_TTL_HOURS || 168)) * 60 * 60 * 1000;
@@ -153,7 +155,7 @@ app.post("/api/login", (req, res) => {
 
   if (!crypto.timingSafeEqual(given, expected)) {
     attempts.count += 1;
-    return res.status(401).json({ error: "Incorrect access code. Please try again." });
+    return res.status(401).json({ error: "Incorrect password. Please try again." });
   }
 
   loginAttempts.delete(ip);
@@ -169,7 +171,19 @@ app.post("/api/logout", (req, res) => {
 
 app.get("/api/session", (req, res) => {
   res.set("Cache-Control", "no-store");
-  res.json({ authEnabled: AUTH_ENABLED, authenticated: hasValidSession(req) });
+  res.json({ authEnabled: AUTH_ENABLED, authenticated: hasValidSession(req), userId: APP_USER_ID });
+});
+
+// Clean sign-in address (/login). On Vercel, "cleanUrls" in vercel.json does
+// the same for the static file.
+app.get("/login", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.sendFile(path.join(__dirname, "public", "login.html"));
+});
+
+app.get("/login.html", (req, res) => {
+  const query = req.originalUrl.includes("?") ? req.originalUrl.slice(req.originalUrl.indexOf("?")) : "";
+  res.redirect(308, `/login${query}`);
 });
 
 app.use("/api", (req, res, next) => {

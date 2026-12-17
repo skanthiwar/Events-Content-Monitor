@@ -20,11 +20,26 @@
       </div>
 
       <p class="muted login-intro">
-        Enter the team access code to open the audit workspace.
+        Enter your password to open the audit workspace.
       </p>
 
       <form id="loginForm" class="login-form" novalidate>
-        <label for="password">Access code</label>
+        <label for="userId">User ID</label>
+        <div class="login-user-row">
+          <input
+            id="userId"
+            name="username"
+            type="text"
+            value="swapnilk"
+            autocomplete="username"
+            readonly
+            aria-readonly="true"
+            tabindex="-1"
+          />
+          <span class="login-user-lock" aria-hidden="true">🔒</span>
+        </div>
+
+        <label for="password">Password</label>
         <div class="login-password-row">
           <input
             id="password"
@@ -74,6 +89,10 @@
         .then(session => {
           if (!session.authEnabled || session.authenticated) {
             window.location.replace(next);
+            return;
+          }
+          if (session.userId) {
+            document.getElementById("userId").value = session.userId;
           }
         })
         .catch(() => {});
@@ -92,7 +111,7 @@
         message.textContent = "";
 
         if (!input.value) {
-          message.textContent = "Enter the access code.";
+          message.textContent = "Enter your password.";
           input.focus();
           return;
         }

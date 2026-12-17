@@ -1,6 +1,7 @@
 {
   "version": 2,
   "fluid": true,
+  "cleanUrls": true,
   "rewrites": [
     {
       "source": "/api/(.*)",

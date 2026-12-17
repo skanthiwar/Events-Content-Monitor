@@ -3028,7 +3028,7 @@ a:focus-visible {
 .history-row {
   display: grid;
   /* Fixed tracks so every row (and the heading row) lines up */
-  grid-template-columns: 190px 110px 80px 80px 96px minmax(0, 1fr) 84px;
+  grid-template-columns: 200px 120px 90px 90px minmax(0, 1fr) 84px;
   align-items: center;
   gap: 12px;
   padding: 11px 16px;
@@ -3457,7 +3457,7 @@ a:focus-visible {
 /* Responsive */
 @media (max-width: 1200px) {
   .history-row {
-    grid-template-columns: 170px 100px 70px 70px 90px minmax(0, 1fr) 80px;
+    grid-template-columns: 180px 110px 80px 80px minmax(0, 1fr) 80px;
   }
 }
 
@@ -3746,4 +3746,58 @@ a:focus-visible {
   color: var(--green);
   font-size: 24px;
   font-weight: 700;
+}
+
+/* Locked User ID on the sign-in page */
+.login-user-row {
+  position: relative;
+  margin-bottom: 8px;
+}
+
+.login-user-row input {
+  width: 100%;
+  padding-right: 40px;
+  border-color: var(--line);
+  background: var(--surface-soft);
+  color: var(--muted);
+  font-weight: 600;
+  cursor: not-allowed;
+}
+
+.login-user-row input:focus {
+  box-shadow: none;
+  border-color: var(--line);
+}
+
+.login-user-lock {
+  position: absolute;
+  top: 50%;
+  right: 13px;
+  transform: translateY(-50%);
+  font-size: 14px;
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+/* "View more" under Recent Audits */
+.history-more {
+  display: flex;
+  margin: 14px auto 0;
+  align-self: center;
+}
+
+@media (max-width: 900px) {
+  .history-row,
+  .history-row:nth-child(even):not(.history-row-head) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .history-when {
+    grid-column: 1 / 2;
+  }
+
+  .history-more {
+    width: 100%;
+    max-width: none;
+  }
 }

@@ -7,7 +7,7 @@ function redirectToLogin() {
   if (redirectingToLogin) return;
   redirectingToLogin = true;
   const next = window.location.pathname + window.location.search;
-  window.location.replace(`/login.html?next=${encodeURIComponent(next)}`);
+  window.location.replace(next === "/" ? "/login" : `/login?next=${encodeURIComponent(next)}`);
 }
 
 window.fetch = async (...args) => {
@@ -69,6 +69,9 @@ let activeChangeTag = null;
 let currentAuditData = null;
 let auditHistoryRuns = [];
 let lastSeenScheduledRunKey = "";
+let historyShowAll = false;
+let lastHistoryData = null;
+const HISTORY_INITIAL_COUNT = 5;
 
 const CHANGE_TAG_LABELS = {
   "new": "New",
@@ -3347,8 +3350,11 @@ function renderHistory(data) {
       `The latest ${data.limit} manual and scheduled audits, newest first. Open any audit to see its full report and what changed.`;
   }
 
-  const runs = Array.isArray(data.runs) ? data.runs : [];
-  if (!runs.length) {
+  lastHistoryData = data;
+  const allRuns = Array.isArray(data.runs) ? data.runs : [];
+  const runs = historyShowAll ? allRuns : allRuns.slice(0, HISTORY_INITIAL_COUNT);
+  const hiddenCount = allRuns.length - runs.length;
+  if (!allRuns.length) {
     list.innerHTML = `<div class="empty-state">No audits yet. Run an audit and it will appear here.</div>`;
     return;
   }
@@ -3359,7 +3365,6 @@ function renderHistory(data) {
       <span>Type</span>
       <span>Events</span>
       <span>Expired</span>
-      <span>Link issues</span>
       <span>Changes</span>
       <span></span>
     </div>
@@ -3372,7 +3377,6 @@ function renderHistory(data) {
         <span><span class="history-kind is-${run.kind === "scheduled" ? "scheduled" : "manual"}">${run.kind === "scheduled" ? "Scheduled" : "Manual"}</span></span>
         <span class="history-num" data-label="Events">${run.total}</span>
         <span class="history-num${run.expired > 0 ? " is-bad" : ""}" data-label="Expired">${run.expired}</span>
-        <span class="history-num${run.linkIssues > 0 ? " is-bad" : ""}" data-label="Link issues">${run.linkIssues}</span>
         <span class="history-changes" data-label="Changes">${escapeHtml(summarizeRunChanges(run))}${run.changes?.warning ? ` <span class="history-warning" title="${escapeHtml(run.changes.warning)}">Check page</span>` : ""}</span>
         <span class="history-action">
           <button type="button" class="secondary-button history-open" data-run-id="${run.id}">View</button>
@@ -3380,6 +3384,26 @@ function renderHistory(data) {
       </div>
     `).join("")}
   `;
+
+  // "View more" / "Show less" under the list
+  document.getElementById("historyMoreButton")?.remove();
+  if (allRuns.length > HISTORY_INITIAL_COUNT) {
+    const more = document.createElement("button");
+    more.type = "button";
+    more.id = "historyMoreButton";
+    more.className = "secondary-button history-more";
+    more.textContent = historyShowAll
+      ? "Show less"
+      : `View more (${hiddenCount} older audit${hiddenCount === 1 ? "" : "s"})`;
+    more.addEventListener("click", () => {
+      historyShowAll = !historyShowAll;
+      renderHistory(lastHistoryData);
+      if (!historyShowAll) {
+        document.getElementById("historySection")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    });
+    list.insertAdjacentElement("afterend", more);
+  }
 }
 
 function renderLastAuditCard(runs) {
@@ -3404,7 +3428,6 @@ function renderLastAuditCard(runs) {
     <div class="last-audit-stats">
       <span><strong>${last.total}</strong> events</span>
       <span class="${last.expired > 0 ? "is-bad" : ""}"><strong>${last.expired}</strong> expired</span>
-      <span class="${last.linkIssues > 0 ? "is-bad" : ""}"><strong>${last.linkIssues}</strong> link issues</span>
     </div>
     <p class="last-audit-changes">${escapeHtml(summarizeRunChanges(last))}</p>
   `;
@@ -4032,7 +4055,7 @@ function setupSignOut(authEnabled) {
   button.addEventListener("click", async () => {
     button.disabled = true;
     await nativeFetch("/api/logout", { method: "POST" }).catch(() => {});
-    window.location.replace("/login.html");
+    window.location.replace("/login");
   });
 }
 
