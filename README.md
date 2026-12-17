@@ -1,5 +1,11 @@
 # Events Content Monitor
 
+[![Open the app](https://img.shields.io/badge/Open_the_app-ecm--audit--tool.vercel.app-00573D?style=for-the-badge)](https://ecm-audit-tool.vercel.app/)
+[![Health check](https://img.shields.io/badge/Health-%2Fapi%2Fhealth-C2872B?style=for-the-badge)](https://ecm-audit-tool.vercel.app/api/health)
+![Node 24](https://img.shields.io/badge/Node-24-084726?style=flat-square)
+![Vercel](https://img.shields.io/badge/Hosted_on-Vercel-063B2B?style=flat-square)
+![Supabase](https://img.shields.io/badge/Database-Supabase_Postgres-6C7E44?style=flat-square)
+
 A web tool that audits the event listings on an Events page (built for
 [standardprocess.com/events](https://www.standardprocess.com/events)). It finds
 **expired** and **upcoming** events, checks registration links, exports Excel/CSV
@@ -8,8 +14,13 @@ reports, and runs **scheduled audits that email the report automatically**.
 The tool is **read-only**: it never modifies, removes or updates anything on the
 website.
 
-- **Production:** https://events-content-monitor.vercel.app
-- **Health check:** https://events-content-monitor.vercel.app/api/health
+| | Address |
+|---|---|
+| **Production** | https://ecm-audit-tool.vercel.app/ |
+| **Health check** | https://ecm-audit-tool.vercel.app/api/health |
+
+> **Note:** The old address `events-content-monitor.vercel.app` is retired (Chrome
+> flagged it). Always share and bookmark **ecm-audit-tool.vercel.app**.
 
 ---
 
@@ -233,7 +244,7 @@ Set these in `.env` locally and in **Vercel → Settings → Environment Variabl
 | `SCAN_TIME_BUDGET_MS` | No | Time budget for one audit (default `230000` on Vercel) |
 | `APP_PASSWORD` | Recommended | Team password for signing in. Empty = sign-in turned off. Changing it signs everyone out. |
 | `ALLOWED_EMAIL_DOMAINS` | No | Comma-separated domains allowed to receive reports, e.g. `aristasystems.in,standardprocess.com`. Empty = any address. |
-| `APP_URL` | No | App address for email links. On Vercel the production domain is used automatically. |
+| `APP_URL` | Recommended | App address used in email links. Set it to `https://ecm-audit-tool.vercel.app` (no slash at the end). If empty, Vercel's default production domain is used. |
 | `AUDIT_HISTORY_LIMIT` | No | Number of audits kept in history (default `10`) |
 | `SESSION_TTL_HOURS` | No | How long a sign-in lasts (default `168` = 7 days) |
 
@@ -266,7 +277,8 @@ redeploy from the Vercel dashboard.
 ## Scheduler setup (Supabase pg_cron)
 
 Run once in **Supabase → SQL Editor**. Replace `<CRON_SECRET>` with the same value
-as in Vercel, and `<your-app>` with the production domain.
+as in Vercel. The trigger URL below already points to the production domain
+`ecm-audit-tool.vercel.app`; if the domain ever changes, re-run step 3 with the new one.
 
 ```sql
 -- 1. Enable the extensions (free plan)
@@ -280,7 +292,7 @@ select vault.create_secret('<CRON_SECRET>', 'event_audit_cron_secret',
 -- 3. Call the app every minute
 select cron.schedule('event-audit-trigger', '* * * * *', $$
   select net.http_get(
-    url := 'https://<your-app>.vercel.app/api/cron/scheduled-scan',
+    url := 'https://ecm-audit-tool.vercel.app/api/cron/scheduled-scan',
     headers := jsonb_build_object(
       'Authorization',
       'Bearer ' || (select decrypted_secret from vault.decrypted_secrets
@@ -354,7 +366,9 @@ health and the cron trigger requires a signed-in session.
 | Schedule saved but nothing happens | A schedule saved after its time today runs at the **next** occurrence. The "Next audit" line shows when. |
 | Report email not received | Check Spam/Promotions. Vercel logs show `Email report sent successfully to …` when the SMTP server accepted it. |
 | "bot protection did not let the scanner through" | The site served only its challenge page. Retry; if it persists, ask the web team to allow the scanner. |
-| Old behaviour after a deploy | Use the main domain (not a `…-<hash>-…vercel.app` deployment URL) and press Ctrl+F5. |
+| Old behaviour after a deploy | Use the main domain `ecm-audit-tool.vercel.app` (not a `…-<hash>-…vercel.app` deployment URL) and press Ctrl+F5. |
+| Chrome shows "Dangerous site" | You opened the old address `events-content-monitor.vercel.app`. Use **https://ecm-audit-tool.vercel.app/** instead. |
+| Email "View report" link opens the old address | `APP_URL` in Vercel is missing or wrong. Set it to `https://ecm-audit-tool.vercel.app` and redeploy. |
 
 Logs: Vercel dashboard → project → **Logs**. Every audit logs a
 `Scan finished: {...}` line with timings.
