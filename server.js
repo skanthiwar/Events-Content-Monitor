@@ -153,7 +153,7 @@ app.post("/api/login", (req, res) => {
 
   if (!crypto.timingSafeEqual(given, expected)) {
     attempts.count += 1;
-    return res.status(401).json({ error: "Incorrect password. Please try again." });
+    return res.status(401).json({ error: "Incorrect access code. Please try again." });
   }
 
   loginAttempts.delete(ip);

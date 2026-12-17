@@ -4,30 +4,27 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="robots" content="noindex" />
-  <title>Sign in | Events Content Monitor</title>
+  <title>Sign in · Events Content Monitor</title>
   <link rel="stylesheet" href="/styles.css" />
-  <link rel="icon" type="image/gif" href="/assets/SP-Logo-Secondary.gif" />
 </head>
 
 <body class="login-page">
   <main class="login-shell">
     <section class="login-card" aria-labelledby="loginHeading">
       <div class="login-brand">
-        <span class="login-logo">
-          <img src="/assets/standard-process-logo.png" alt="Standard Process logo" />
-        </span>
+        <span class="login-mark" aria-hidden="true">✓</span>
         <div>
-          <p class="eyebrow green">STANDARD PROCESS</p>
+          <p class="eyebrow green">INTERNAL AUDIT TOOL</p>
           <h1 id="loginHeading">Events Content Monitor</h1>
         </div>
       </div>
 
       <p class="muted login-intro">
-        Sign in with the team password to run audits, manage schedules and view reports.
+        Enter the team access code to open the audit workspace.
       </p>
 
       <form id="loginForm" class="login-form" novalidate>
-        <label for="password">Team password</label>
+        <label for="password">Access code</label>
         <div class="login-password-row">
           <input
             id="password"
@@ -50,7 +47,7 @@
       </form>
 
       <p class="login-footnote">
-        Read-only monitoring · Internal audit workspace
+        Read-only content monitoring · For internal team use only
       </p>
     </section>
   </main>
@@ -95,7 +92,7 @@
         message.textContent = "";
 
         if (!input.value) {
-          message.textContent = "Enter the team password.";
+          message.textContent = "Enter the access code.";
           input.focus();
           return;
         }

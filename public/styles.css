@@ -3732,3 +3732,18 @@ a:focus-visible {
 .link-issue-summary li .muted {
   font-size: 13px;
 }
+
+/* Sign-in page mark (no brand logo, to avoid looking like a copied login page) */
+.login-mark {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  background: var(--surface-green);
+  color: var(--green);
+  font-size: 24px;
+  font-weight: 700;
+}
