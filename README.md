@@ -69,7 +69,7 @@ website.
   recipients; the active schedule stays visible in the status line.
 
 ### Audit history and changes
-- Every manual and scheduled audit is saved (latest 30, in Supabase; SQLite locally).
+- Every manual and scheduled audit is saved (latest 10, in Supabase; SQLite locally). Recent Audits shows the 2 newest; **View more** shows the rest.
 - **Recent Audits** lists them with totals and what changed; **View**
   opens any past report in the dashboard. The **Latest audit** card shows the most
   recent one at a glance.
@@ -231,7 +231,7 @@ Set these in `.env` locally and in **Vercel → Settings → Environment Variabl
 | `APP_PASSWORD` | Recommended | Team password for signing in. Empty = sign-in turned off. Changing it signs everyone out. |
 | `ALLOWED_EMAIL_DOMAINS` | No | Comma-separated domains allowed to receive reports, e.g. `aristasystems.in,standardprocess.com`. Empty = any address. |
 | `APP_URL` | No | App address for email links. On Vercel the production domain is used automatically. |
-| `AUDIT_HISTORY_LIMIT` | No | Number of audits kept in history (default `30`) |
+| `AUDIT_HISTORY_LIMIT` | No | Number of audits kept in history (default `10`) |
 | `SESSION_TTL_HOURS` | No | How long a sign-in lasts (default `168` = 7 days) |
 
 Notes:

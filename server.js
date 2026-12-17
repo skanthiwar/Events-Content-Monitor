@@ -3229,7 +3229,7 @@ async function claimOccurrence(occurrenceKey) {
    and compared with the previous audit of the same page.
 ========================================================= */
 
-const AUDIT_HISTORY_LIMIT = Math.max(5, Number(process.env.AUDIT_HISTORY_LIMIT || 30));
+const AUDIT_HISTORY_LIMIT = Math.max(5, Number(process.env.AUDIT_HISTORY_LIMIT || 10));
 const CHANGE_ITEM_LIMIT = 25;
 const CHANGE_TYPES = ["newEvents", "removedEvents", "newlyExpired", "linksBroken", "linksFixed"];
 

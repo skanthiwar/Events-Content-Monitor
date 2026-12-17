@@ -72,7 +72,7 @@ let auditHistoryRuns = [];
 let lastSeenScheduledRunKey = "";
 let historyShowAll = false;
 let lastHistoryData = null;
-const HISTORY_INITIAL_COUNT = 5;
+const HISTORY_INITIAL_COUNT = 2;
 
 const CHANGE_TAG_LABELS = {
   "new": "New",
