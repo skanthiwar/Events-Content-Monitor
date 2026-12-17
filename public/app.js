@@ -2823,6 +2823,7 @@ function renderModernEmailStatusCard(latest) {
         </div>
       </div>
     `;
+    addViewReportButton(card, latest);
     schedulePanel.appendChild(card);
   } else if (latest.status === "failed") {
     const card = document.createElement("div");
@@ -2835,7 +2836,66 @@ function renderModernEmailStatusCard(latest) {
         <div class="modern-email-toast-meta">${escapeHtml(latest.error || "Could not complete audit or send email.")}</div>
       </div>
     `;
+    addViewReportButton(card, latest);
     schedulePanel.appendChild(card);
+  }
+}
+
+/* "View Report": show the latest scheduled audit in the results dashboard */
+
+function addViewReportButton(card, latest) {
+  if (!latest?.resultsAvailable) return;
+  const content = card.querySelector(".modern-email-toast-content");
+  if (!content) return;
+
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "schedule-view-report";
+  button.textContent = "View Report";
+  button.addEventListener("click", () => viewScheduledReport(button));
+  content.appendChild(button);
+}
+
+async function viewScheduledReport(button) {
+  const content = button.parentElement;
+  content?.querySelector(".schedule-view-report-error")?.remove();
+  button.disabled = true;
+  button.textContent = "Loading…";
+
+  try {
+    const response = await fetch("/api/schedule/latest/results", { cache: "no-store" });
+    const data = await readJsonResponse(response);
+    if (!response.ok) {
+      throw new Error(data.error || "The scheduled audit results could not be loaded.");
+    }
+
+    clearAuditCompletionBanner();
+    latestResults = Array.isArray(data.events) ? data.events : [];
+    updateDashboardCounts(data, data.pageUrl);
+
+    const scanMetaEl = document.getElementById("scanMeta");
+    if (scanMetaEl) {
+      scanMetaEl.textContent =
+        `Scheduled audit · Scanned ${formatDate(data.scannedAt)} · ${data.pageUrl || ""}`;
+    }
+
+    if (resultsSection) {
+      resultsSection.hidden = false;
+      resultsSection.classList.remove("is-revealing");
+      void resultsSection.offsetWidth;
+      resultsSection.classList.add("is-revealing");
+    }
+
+    renderEvents(true);
+    resultsSection?.scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (error) {
+    const message = document.createElement("div");
+    message.className = "schedule-view-report-error";
+    message.textContent = error.message || "The scheduled audit results could not be loaded.";
+    content?.appendChild(message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "View Report";
   }
 }
 

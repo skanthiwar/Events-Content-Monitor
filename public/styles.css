@@ -1175,25 +1175,92 @@ button:disabled {
   color: #991B1B;
 }
 
-/* Scheduled audit in progress */
+/* Scheduled audit in progress (brand green, with a moving accent bar) */
 .modern-email-toast.is-running {
-  border-color: #BFD7F2;
-  background: linear-gradient(135deg, #F4F8FE 0%, #EAF2FC 100%);
-  box-shadow: 0 8px 24px rgba(29, 78, 137, 0.08);
+  position: relative;
+  overflow: hidden;
+  border-color: var(--line-dark);
+  background: linear-gradient(135deg, var(--surface-soft) 0%, var(--surface-green) 100%);
+  box-shadow: 0 8px 24px rgba(0, 87, 61, 0.08);
+}
+
+.modern-email-toast.is-running::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 35%;
+  height: 3px;
+  background: linear-gradient(90deg, var(--green), var(--olive));
+  animation: scheduleRunningBar 1.6s ease-in-out infinite;
 }
 
 .modern-email-toast.is-running .modern-email-toast-icon {
-  background: #1D4E89;
-  animation: scheduleRunningPulse 1.4s ease-in-out infinite;
+  background: var(--green);
+  animation: scheduleRunningSpin 1.2s linear infinite;
 }
 
 .modern-email-toast.is-running .modern-email-toast-title {
-  color: #1D4E89;
+  color: var(--green);
 }
 
-@keyframes scheduleRunningPulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.45; }
+@keyframes scheduleRunningSpin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes scheduleRunningBar {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(290%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modern-email-toast.is-running .modern-email-toast-icon,
+  .modern-email-toast.is-running::after {
+    animation: none;
+  }
+}
+
+/* "View Report" button on the scheduled audit status card */
+.schedule-view-report {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 7px 14px;
+  border: 1px solid var(--green);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--green);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease;
+}
+
+/* Overrides the taller min-height that panel buttons get elsewhere */
+.modern-email-toast .schedule-view-report {
+  min-height: 34px;
+  width: auto;
+}
+
+.schedule-view-report:hover,
+.schedule-view-report:focus-visible {
+  background: var(--green);
+  color: #FFFFFF;
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.schedule-view-report:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.schedule-view-report-error {
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--red);
 }
 
 /* Trigger has not checked in: scheduled audits cannot start */

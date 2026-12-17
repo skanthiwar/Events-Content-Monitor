@@ -2447,6 +2447,26 @@ async function claimOccurrence(occurrenceKey) {
    SCHEDULED SCAN RUNNER
 ========================================================= */
 
+// Full results of the latest scheduled audit, so the app can show them
+// with "View Report". Kept in memory locally and in Supabase on Vercel.
+let latestScheduledResults = null;
+
+async function saveScheduledResults(results, meta) {
+  latestScheduledResults = {
+    ...results,
+    scheduledFor: meta.occurrence || null,
+    trigger: meta.trigger || "cron"
+  };
+  await saveMonitorState("latest_scheduled_results", latestScheduledResults);
+}
+
+async function loadScheduledResults() {
+  if (pgPool) {
+    return loadMonitorState("latest_scheduled_results");
+  }
+  return latestScheduledResults;
+}
+
 async function runScheduledScan(schedule = savedSchedule, meta = {}) {
   if (!schedule || scheduledScanRunning) {
     return null;
@@ -2476,8 +2496,28 @@ async function runScheduledScan(schedule = savedSchedule, meta = {}) {
     `Scheduled event scan started at ${startedAt} for ${schedule.url} (${schedule.frequency} at ${schedule.time} ${schedule.timezone}).`
   );
 
+  let resultsAvailable = false;
+  let scanSummary = null;
+
   try {
     const results = await scanPage(schedule.url);
+    scanSummary = {
+      total: results.total,
+      expired: results.expired,
+      upcoming: results.upcoming,
+      pageUrl: results.pageUrl,
+      scannedAt: results.scannedAt
+    };
+
+    // Save the results before emailing, so they can be viewed in the app
+    // even if the email step fails.
+    try {
+      await saveScheduledResults(results, meta);
+      resultsAvailable = true;
+    } catch (err) {
+      console.error("Failed to save scheduled audit results:", err.message);
+    }
+
     const recipients = await emailScheduledReport(schedule, results);
     const completedAt = new Date().toISOString();
 
@@ -2489,12 +2529,8 @@ async function runScheduledScan(schedule = savedSchedule, meta = {}) {
       trigger: meta.trigger || "cron",
       scheduledFor: meta.occurrence || null,
       recipients,
-      summary: {
-        total: results.total,
-        expired: results.expired,
-        upcoming: results.upcoming,
-        pageUrl: results.pageUrl
-      },
+      summary: scanSummary,
+      resultsAvailable,
       diagnostics: results.diagnostics,
       schedule
     };
@@ -2511,6 +2547,8 @@ async function runScheduledScan(schedule = savedSchedule, meta = {}) {
       trigger: meta.trigger || "cron",
       scheduledFor: meta.occurrence || null,
       error: error.message,
+      summary: scanSummary,
+      resultsAvailable,
       schedule
     };
 
@@ -2830,6 +2868,25 @@ app.get("/api/schedule/latest", async (req, res) => {
     triggerRequired: IS_VERCEL,
     lastTriggerCheck
   });
+});
+
+// Full results of the latest scheduled audit (for "View Report").
+app.get("/api/schedule/latest/results", async (req, res) => {
+  try {
+    const results = await loadScheduledResults();
+    res.set("Cache-Control", "no-store");
+    if (!results) {
+      return res.status(404).json({
+        error: "No saved results yet. They are saved from the next scheduled audit onwards."
+      });
+    }
+    return res.json(results);
+  } catch (err) {
+    console.error("Failed to load scheduled audit results:", err.message);
+    return res.status(500).json({
+      error: `The scheduled audit results could not be loaded: ${err.message}`
+    });
+  }
 });
 
 /* =========================================================
