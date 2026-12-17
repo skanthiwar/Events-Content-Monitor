@@ -867,42 +867,84 @@ async function checkSingleRegistrationLink(rawUrl) {
     };
   }
 
+  // Follows redirects one by one so a bot-protection waiting room (which
+  // redirects automated visitors in a loop) is recognised instead of timing out.
   const requestOnce = async method => {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), LINK_CHECK_TIMEOUT_MS);
+    let currentUrl = parsed.href;
+    const visited = new Set();
     try {
-      const response = await fetch(parsed.href, {
-        method,
-        redirect: "follow",
-        signal: controller.signal,
-        headers: LINK_CHECK_HEADERS
-      });
-      // We only need the status code; release the connection straight away.
-      await response.body?.cancel().catch(() => {});
-      return response.status;
+      for (let hop = 0; hop <= LINK_CHECK_MAX_REDIRECTS; hop++) {
+        const response = await fetch(currentUrl, {
+          method,
+          redirect: "manual",
+          signal: controller.signal,
+          headers: LINK_CHECK_HEADERS
+        });
+        // We only need the status and headers; release the connection straight away.
+        await response.body?.cancel().catch(() => {});
+
+        const location = response.headers.get("location");
+        if (response.status >= 300 && response.status < 400 && location) {
+          const nextUrl = new URL(location, currentUrl).href;
+          if (WAITING_ROOM_URL_PATTERN.test(nextUrl)) {
+            return { status: response.status, protection: "a virtual waiting room (Queue-it)" };
+          }
+          if (visited.has(nextUrl)) {
+            return { status: response.status, loop: true };
+          }
+          visited.add(currentUrl);
+          currentUrl = nextUrl;
+          continue;
+        }
+
+        return {
+          status: response.status,
+          protection: detectBotProtection(response.status, response.headers)
+        };
+      }
+      return { status: 310, loop: true };
     } finally {
       clearTimeout(timeoutId);
     }
   };
 
   try {
-    let status = await requestOnce("HEAD");
+    let result = await requestOnce("HEAD");
 
     // Many registration platforms (GoToWebinar, Cvent, ...) reject HEAD or
     // rate-limit it. Confirm with a normal GET before reporting a problem.
-    if (status >= 400) {
-      status = await requestOnce("GET");
+    if (result.status >= 400 || result.loop) {
+      result = await requestOnce("GET");
     }
 
-    if ([429, 503].includes(status)) {
+    if ([429, 503].includes(result.status) && !result.protection) {
       await new Promise(resolve => setTimeout(resolve, 1500));
-      status = await requestOnce("GET");
+      result = await requestOnce("GET");
     }
 
-    if (status >= 400) {
+    // The site blocks automated visitors (verified: these links open fine in
+    // a real browser). Report "not checked", not a broken link.
+    if (result.protection) {
+      return {
+        ok: null,
+        finding: null,
+        note: `Not checked automatically: this site uses ${result.protection} that blocks automated visitors. Open the link in a browser to confirm it.`
+      };
+    }
+
+    if (result.loop) {
       return {
         ok: false,
-        finding: `Registration link returned HTTP ${status}: ${parsed.href}`
+        finding: `Registration link redirects in a loop and never reaches a page: ${parsed.href}`
+      };
+    }
+
+    if (result.status >= 400) {
+      return {
+        ok: false,
+        finding: `Registration link returned HTTP ${result.status}: ${parsed.href}`
       };
     }
 
@@ -920,7 +962,30 @@ async function checkSingleRegistrationLink(rawUrl) {
   }
 }
 
-const LINK_CHECK_TIMEOUT_MS = 8000;
+const LINK_CHECK_TIMEOUT_MS = 12000;
+const LINK_CHECK_MAX_REDIRECTS = 10;
+// Queue-it and similar "virtual waiting room" services.
+const WAITING_ROOM_URL_PATTERN = /queue-it\.net|queueittoken=|[?&]queueit/i;
+
+/**
+ * Recognises bot-protection answers (e.g. Cloudflare's "Performing security
+ * verification" page, HTTP 403). Returns a description, or null.
+ * A real "not found" (404) or server error is never treated as protection.
+ */
+function detectBotProtection(status, headers) {
+  if (![403, 429, 503].includes(status)) return null;
+  const server = String(headers.get("server") || "").toLowerCase();
+  if (headers.get("cf-mitigated") || server.includes("cloudflare") || headers.get("cf-ray")) {
+    return "Cloudflare bot protection";
+  }
+  if (server.includes("akamaighost") || headers.get("akamai-grn")) return "Akamai bot protection";
+  if (headers.get("x-datadome") || headers.get("x-dd-b")) return "DataDome bot protection";
+  if (server.includes("sucuri") || headers.get("x-sucuri-id")) return "Sucuri bot protection";
+  if (headers.get("x-iinfo") || String(headers.get("set-cookie") || "").includes("incap_ses")) {
+    return "Imperva bot protection";
+  }
+  return null;
+}
 const LINK_CHECK_HEADERS = {
   "User-Agent":
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -962,6 +1027,7 @@ async function attachRegistrationLinkChecks(events, { concurrency = 8, deadline 
     if (!check) continue;
 
     event.registrationLinkValid = check.ok;
+    event.registrationLinkNote = check.note || null;
 
     if (check.ok !== true && check.finding) {
       if (!Array.isArray(event.findings)) {

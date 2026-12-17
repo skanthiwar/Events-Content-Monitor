@@ -234,6 +234,66 @@ function hasLinkIssue(event) {
   return event?.registrationLinkValid === false;
 }
 
+/* Plain-language reason a registration link failed (from the audit finding) */
+
+const HTTP_STATUS_REASONS = {
+  400: "The website rejected the request (400 Bad Request).",
+  401: "The page requires a login (401).",
+  403: "The website refused access to the page (403 Forbidden).",
+  404: "Page not found (404). The page no longer exists or the address is wrong.",
+  405: "The website does not allow this page to be opened (405).",
+  408: "The website took too long to respond (408).",
+  410: "The page has been removed permanently (410).",
+  429: "The website refused because of too many requests (429).",
+  500: "The website had an internal error (500).",
+  502: "The website's server is not responding properly (502 Bad Gateway).",
+  503: "The website is temporarily unavailable (503).",
+  504: "The website's server timed out (504)."
+};
+
+function getLinkFinding(event) {
+  const findings = Array.isArray(event?.findings) ? event.findings : [];
+  return findings.find(item =>
+    typeof item === "string" && /registration link/i.test(item)
+  ) || "";
+}
+
+function describeLinkIssue(event) {
+  const finding = getLinkFinding(event);
+
+  if (/^Missing registration link/i.test(finding) || !cleanDisplay(event?.registrationUrl)) {
+    return "This event card has no registration link.";
+  }
+  if (/^Malformed registration link/i.test(finding)) {
+    return "The link is not a valid web address.";
+  }
+  const protocol = finding.match(/Unsupported registration link protocol \(([^)]+)\)/i);
+  if (protocol) {
+    return `The link is not a web page link (${protocol[1]} link).`;
+  }
+  if (/redirects in a loop/i.test(finding)) {
+    return "The link keeps redirecting and never opens a page.";
+  }
+  const http = finding.match(/returned HTTP (\d{3})/i);
+  if (http) {
+    const code = Number(http[1]);
+    return HTTP_STATUS_REASONS[code] ||
+      (code >= 500
+        ? `The website had a server error (${code}).`
+        : `The website returned an error (${code}).`);
+  }
+  const unreachable = finding.match(/unreachable \(([^)]+)\)/i);
+  if (unreachable) {
+    const reason = unreachable[1];
+    if (/timed out/i.test(reason)) return "The website did not respond in time (it may be down or very slow).";
+    if (/ENOTFOUND|EAI_AGAIN/i.test(reason)) return "The website address does not exist (domain not found).";
+    if (/ECONNREFUSED|ECONNRESET|EPIPE/i.test(reason)) return "The website refused the connection.";
+    if (/CERT|SSL|TLS|self.signed/i.test(reason)) return "The website's security certificate is invalid or expired.";
+    return `The website could not be reached (${reason}).`;
+  }
+  return finding || "The registration link could not be opened.";
+}
+
 function getStatusLabel(status) {
   return status === "expired" ? "Expired" : "Upcoming";
 }
@@ -2232,6 +2292,12 @@ function openEventDetails(event) {
       <div class="event-modal-actions">
         ${registrationContent}
       </div>
+      ${hasLinkIssue(event)
+        ? `<p class="registration-link-problem"><strong>Link issue:</strong> ${escapeHtml(describeLinkIssue(event))}</p>`
+        : ""}
+      ${event.registrationLinkNote
+        ? `<p class="event-modal-muted registration-link-note">${escapeHtml(event.registrationLinkNote)}</p>`
+        : ""}
     </section>
 
     <section class="event-modal-section">
@@ -2298,6 +2364,8 @@ function renderEvents(animateCards = false) {
       return haystack.includes(query);
     });
 
+  renderLinkIssueSummary(filter === "link-issues" && !activeChangeTag);
+
   if (!events.length) {
     eventList.innerHTML =
       '<div class="empty-state">No event cards match this filter or search.</div>';
@@ -2355,6 +2423,20 @@ function renderEvents(animateCards = false) {
           ` : ""}
         </div>
 
+        ${hasLinkIssue(event) ? `
+          <div class="card-link-issue" role="note">
+            <div>
+              <strong>Link issue:</strong> ${escapeHtml(describeLinkIssue(event))}
+              ${getSafeUrl(event.registrationUrl) ? `<span class="card-link-url">${escapeHtml(shorten(event.registrationUrl, 90))}</span>` : ""}
+            </div>
+            ${getSafeUrl(event.registrationUrl) ? `<a class="card-link-open" href="${escapeHtml(getSafeUrl(event.registrationUrl))}" target="_blank" rel="noopener noreferrer">Open link ↗</a>` : ""}
+          </div>
+        ` : event.registrationLinkNote ? `
+          <div class="card-link-note" role="note">
+            Registration link not checked automatically: the site blocks automated visitors. Open it in a browser to confirm.
+          </div>
+        ` : ""}
+
         <div class="event-card-footer">
           <span class="event-card-location">
             ${escapeHtml(pageLocation ? `Page location: ${pageLocation}` : "")}
@@ -2371,6 +2453,69 @@ function renderEvents(animateCards = false) {
       </article>
     `;
   }).join("");
+}
+
+/* Link issues tab: one line per broken link, with the reason */
+
+function renderLinkIssueSummary(show) {
+  let box = document.getElementById("linkIssueSummary");
+
+  if (!show) {
+    box?.remove();
+    return;
+  }
+
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "linkIssueSummary";
+    box.className = "link-issue-summary";
+    eventList.parentElement.insertBefore(box, eventList);
+  }
+
+  const groups = new Map();
+  latestResults.filter(hasLinkIssue).forEach(event => {
+    const url = cleanDisplay(event.registrationUrl);
+    const key = url || "(no link)";
+    if (!groups.has(key)) {
+      groups.set(key, { url, reason: describeLinkIssue(event), titles: new Set() });
+    }
+    groups.get(key).titles.add(cleanDisplay(event.title) || "Untitled event");
+  });
+
+  const notChecked = latestResults.filter(event => event.registrationLinkNote).length;
+  const notCheckedText = notChecked
+    ? `<p class="link-issue-summary-note">${notChecked} other card${notChecked === 1 ? "" : "s"} could not be checked automatically because the website blocks automated visitors. These are not counted as issues.</p>`
+    : "";
+
+  if (!groups.size) {
+    box.innerHTML = `
+      <h4>No broken registration links</h4>
+      <p class="muted">Every registration link that could be checked opened correctly.</p>
+      ${notCheckedText}
+    `;
+    return;
+  }
+
+  const cardCount = latestResults.filter(hasLinkIssue).length;
+  box.innerHTML = `
+    <h4>${groups.size} broken registration link${groups.size === 1 ? "" : "s"} on ${cardCount} event card${cardCount === 1 ? "" : "s"}</h4>
+    <ul>
+      ${[...groups.values()].map(group => {
+        const safeUrl = getSafeUrl(group.url);
+        const titles = [...group.titles];
+        return `
+          <li>
+            <p class="link-issue-reason">${escapeHtml(group.reason)}</p>
+            ${safeUrl
+              ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(shorten(group.url, 110))} ↗</a>`
+              : `<span class="muted">No link on the card</span>`}
+            <p class="link-issue-events">Used by: ${escapeHtml(titles.slice(0, 4).join("; "))}${titles.length > 4 ? ` and ${titles.length - 4} more` : ""}</p>
+          </li>
+        `;
+      }).join("")}
+    </ul>
+    ${notCheckedText}
+  `;
 }
 
 /* Event details button handling */

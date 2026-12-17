@@ -3576,3 +3576,159 @@ a:focus-visible {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+
+/* Note under a registration link that could not be checked automatically */
+.registration-link-note {
+  margin: 10px 0 0;
+  padding: 9px 12px;
+  border-left: 3px solid var(--gold);
+  border-radius: 6px;
+  background: var(--surface-gold);
+  color: #7A4F05;
+  font-size: 13px;
+}
+
+/* Link issue reason on event cards */
+.card-link-issue {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid #EBCDC8;
+  border-left: 4px solid var(--red);
+  border-radius: 8px;
+  background: var(--surface-red);
+  color: #7D2620;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.card-link-issue strong {
+  color: var(--red);
+}
+
+.card-link-url {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.card-link-open {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  border: 1px solid var(--red);
+  border-radius: 999px;
+  background: #FFFFFF;
+  color: var(--red);
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.card-link-open:hover,
+.card-link-open:focus-visible {
+  background: var(--red);
+  color: #FFFFFF;
+}
+
+.card-link-note {
+  margin-top: 12px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--gold);
+  border-radius: 6px;
+  background: var(--surface-gold);
+  color: #7A4F05;
+  font-size: 12.5px;
+}
+
+/* Summary at the top of the Link issues tab */
+.link-issue-summary {
+  margin: 0 0 18px;
+  padding: 16px 18px;
+  border: 1px solid #EBCDC8;
+  border-radius: 12px;
+  background: #FFFBFA;
+}
+
+.link-issue-summary h4 {
+  margin: 0 0 8px;
+  color: var(--red);
+  font-size: 16px;
+}
+
+.link-issue-summary ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.link-issue-summary li {
+  padding: 10px 0;
+  border-top: 1px solid #F1DEDA;
+  font-size: 13px;
+}
+
+.link-issue-summary li:first-child {
+  border-top: 0;
+}
+
+.link-issue-reason {
+  margin: 0 0 2px;
+  color: var(--text);
+  font-weight: 700;
+}
+
+.link-issue-summary a {
+  color: var(--green);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.link-issue-events {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.link-issue-summary-note {
+  margin: 10px 0 0;
+  padding-top: 10px;
+  border-top: 1px dashed #E9D8B4;
+  color: #7A4F05;
+  font-size: 12.5px;
+}
+
+.link-issue-summary:has(> h4:first-child + .muted) {
+  border-color: #CDE2D2;
+  background: var(--surface-green);
+}
+
+.link-issue-summary:has(> h4:first-child + .muted) h4 {
+  color: var(--green);
+}
+
+.registration-link-problem {
+  margin: 10px 0 0;
+  padding: 9px 12px;
+  border-left: 3px solid var(--red);
+  border-radius: 6px;
+  background: var(--surface-red);
+  color: #7D2620;
+  font-size: 13px;
+}
+
+@media (max-width: 640px) {
+  .card-link-issue {
+    flex-direction: column;
+  }
+}
+
+.link-issue-summary li .muted {
+  font-size: 13px;
+}
