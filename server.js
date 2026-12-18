@@ -2648,7 +2648,7 @@ function populateSummarySheet(worksheet, results, metaInfo = {}) {
   ]);
   if (notChecked) {
     merged(
-      `${notChecked} registration link${notChecked === 1 ? " was" : "s were"} not checked because the website blocks automated checks. They are marked "Not checked" (amber) in the event tabs.`,
+      `${notChecked} registration link${notChecked === 1 ? " was" : "s were"} not checked because the website blocks automated checks. They are marked "Not checked" (grey) in the event tabs.`,
       { italic: true, size: 9.5, color: REPORT_EXTRA_COLORS.noteText, fill: REPORT_EXTRA_COLORS.noteBg },
       20
     );
@@ -3927,6 +3927,25 @@ function startScreenshotCleanupCron() {
    ACTIVATE SCHEDULE (LOCAL node-cron; ON VERCEL THE CRON ENDPOINT IS USED)
 ========================================================= */
 
+// The local timer claims the scheduled time in the same database as the
+// live cron trigger, so a local server that shares the live database can
+// never send a second report for a scheduled time that already ran.
+async function runLocalScheduledScan(settings) {
+  // node-cron can fire a few ms before the minute: look slightly ahead so
+  // the key matches the one the live trigger uses for this scheduled time.
+  const occurrence = getLatestOccurrence(settings, DateTime.now().plus({ seconds: 30 }));
+  if (!occurrence) {
+    console.warn("Local scheduled scan skipped: could not work out the scheduled time.");
+    return;
+  }
+  const occurrenceKey = occurrence.toUTC().toISO();
+  if (!(await claimOccurrence(occurrenceKey))) {
+    console.log(`Local scheduled scan skipped: the scheduled time ${occurrenceKey} was already started elsewhere.`);
+    return;
+  }
+  await runScheduledScan(settings, { trigger: "node-cron", occurrence: occurrenceKey });
+}
+
 function activateSchedule(settings) {
   if (scheduledTask) {
     scheduledTask.stop();
@@ -3946,7 +3965,9 @@ function activateSchedule(settings) {
   scheduledTask = cron.schedule(
     expression,
     () => {
-      runScheduledScan(settings, { trigger: "node-cron" });
+      runLocalScheduledScan(settings).catch(error =>
+        console.error("Local scheduled scan could not start:", error.message)
+      );
     },
     {
       timezone: settings.timezone
