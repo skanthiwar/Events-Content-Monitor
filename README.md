@@ -76,6 +76,10 @@ website.
   - A warning if the scheduler trigger has stopped calling the app.
 - **Run Event Audit is locked** while a scheduled audit is running.
 - Each scheduled time runs **only once**, even if the trigger fires more than once.
+- If the audit **cannot read the Events page** (no event cards even after a
+  retry), the recipients get a short **"Scheduled Audit Not Completed"** email
+  with the reason and the next audit time, instead of a report with empty (0)
+  numbers. Nothing is attached and nothing is saved.
 - Refreshing the page resets the schedule form to its defaults and clears the
   recipients; the active schedule stays visible in the status line.
 
@@ -91,6 +95,9 @@ website.
 - If the number of cards suddenly drops by more than half, the audit is flagged
   ("Check the page"), because that usually means the page layout changed or did
   not load fully.
+- An audit that finds **0 cards is never saved** as a result (a manual audit
+  shows an error instead). Comparisons also skip any older 0-card audit, so one
+  failed page load can never make the next audit report every card as new.
 
 ### Report email
 - Summary in the email body: totals (including **new cards**), broken
@@ -98,6 +105,8 @@ website.
   links (with reasons) and expired listings, the actions needed, and an **Open
   Full Report in the App** button that opens that exact audit.
 - The Excel/CSV report is attached (same file as **Export Report** in the app).
+- The subject, the email stats, the attachment's Summary tab and the dashboard
+  all come from the same saved audit, so their numbers always match.
 
 ### Sign-in and recipients
 - With `APP_PASSWORD` set, the app asks for the team password. Sessions last
@@ -130,7 +139,10 @@ Supabase pg_cron (every minute) ──pg_net──► /api/cron/scheduled-scan
 1. **Open the page in a real browser.** The Events site runs a JavaScript bot
    challenge and then reloads itself, so a plain HTTP fetch only receives the
    challenge page. The tool uses headless Chromium and waits until the event cards
-   are present and stable (no reload in progress).
+   are present and stable (no reload in progress). If no cards appear, it loads
+   the page **once more in a fresh tab**. If there are still none, the audit stops
+   with a clear error (and logs the page title, reloads and cards seen) rather
+   than reporting 0 events.
 2. **Extract** all `.event-card` elements and their tab / section labels.
 3. **Classify** each event by its end time.
 4. **Check registration links**, once per unique URL (the page reuses about 30
@@ -366,6 +378,7 @@ health and the cron trigger requires a signed-in session.
 | Schedule saved but nothing happens | A schedule saved after its time today runs at the **next** occurrence. The "Next audit" line shows when. |
 | Report email not received | Check Spam/Promotions. Vercel logs show `Email report sent successfully to …` when the SMTP server accepted it. |
 | "bot protection did not let the scanner through" | The site served only its challenge page. Retry; if it persists, ask the web team to allow the scanner. |
+| "The Events page did not show any event cards (tried twice)" or a "Scheduled Audit Not Completed" email | The page was slow or only partly loaded, usually a temporary website issue. Run a manual audit a few minutes later. Vercel logs show a `No event cards found: {...}` line with what the scanner saw. |
 | Old behaviour after a deploy | Use the main domain `ecm-audit-tool.vercel.app` (not a `…-<hash>-…vercel.app` deployment URL) and press Ctrl+F5. |
 | Chrome shows "Dangerous site" | You opened the old address `events-content-monitor.vercel.app`. Use **https://ecm-audit-tool.vercel.app/** instead. |
 | Email "View report" link opens the old address | `APP_URL` in Vercel is missing or wrong. Set it to `https://ecm-audit-tool.vercel.app` and redeploy. |
