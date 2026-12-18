@@ -500,7 +500,20 @@ function animateCounterValue(el, targetValue, duration = 900) {
 /* ---------- Pop-up messages (bottom centre) ---------- */
 
 const TOAST_LIMIT = 3;
-const TOAST_MS = 4200;
+const TOAST_MS = 5000;
+
+// Messages sit just under the green header (top-right; full width on
+// phones). The header is sticky on most screens, so follow its bottom edge.
+function positionToastStack() {
+  const stack = document.getElementById("toastStack");
+  if (!stack || !stack.childElementCount) return;
+  const header = document.querySelector(".topbar");
+  const bottom = header ? header.getBoundingClientRect().bottom : 0;
+  stack.style.top = `${Math.max(12, Math.round(bottom) + 12)}px`;
+}
+
+window.addEventListener("scroll", positionToastStack, { passive: true });
+window.addEventListener("resize", positionToastStack);
 
 function getToastStack() {
   let stack = document.getElementById("toastStack");
@@ -544,6 +557,7 @@ function showToast(message, { type = "success", sticky = false } = {}) {
   toast.addEventListener("focusin", () => clearTimeout(timer));
 
   stack.appendChild(toast);
+  positionToastStack();
   const shown = [...stack.querySelectorAll(".toast:not(.is-leaving)")];
   shown.slice(0, Math.max(0, shown.length - TOAST_LIMIT)).forEach(old => old.remove());
   startTimer();
