@@ -1,0 +1,282 @@
+/* =========================================================
+   Print summary (Print summary button, P key, or Ctrl+P while
+   an audit is shown). Always light colours on white, even in
+   dark mode. Without an audit, the older print rules apply.
+========================================================= */
+
+.print-report {
+  display: none;
+}
+
+/* "Print summary" button next to Export Report */
+.results-heading .export-controls #printButton {
+  height: 40px;
+  min-height: 40px;
+  margin: 0 !important;
+  white-space: nowrap;
+  box-sizing: border-box;
+}
+
+/* Phones: format list on its own row, the two buttons share the next row */
+@media (max-width: 640px) {
+  .results-heading .export-controls select#exportFormat {
+    flex: 1 1 100% !important;
+    width: 100% !important;
+  }
+
+  .results-heading .export-controls #exportButton,
+  .results-heading .export-controls #printButton {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    padding-left: 10px !important;
+    padding-right: 10px !important;
+  }
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm 12mm 14mm;
+  }
+
+  html.print-summary,
+  html.print-summary body,
+  html[data-theme="dark"].print-summary body {
+    background: #FFFFFF !important;
+    color: #1F2A24 !important;
+  }
+
+  html.print-summary body > *:not(#printReport) {
+    display: none !important;
+  }
+
+  html.print-summary .print-report {
+    display: block !important;
+    font-family: "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+    font-size: 10.5pt;
+    line-height: 1.35;
+    color: #1F2A24;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .pr-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    padding-bottom: 8px;
+    border-bottom: 2.5px solid #00573D;
+  }
+
+  .pr-eyebrow {
+    margin: 0 0 2px;
+    font-size: 8.5pt;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: #00573D;
+  }
+
+  .pr-head h1 {
+    margin: 0;
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 19pt;
+    color: #063B2B;
+  }
+
+  .pr-printed {
+    margin: 0;
+    font-size: 8.5pt;
+    color: #59645D;
+  }
+
+  .pr-details {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 4px 28px;
+    margin: 10px 0 12px;
+  }
+
+  .pr-details div {
+    display: contents;
+  }
+
+  .pr-details dt {
+    font-weight: 700;
+    color: #303B35;
+  }
+
+  .pr-details dd {
+    margin: 0;
+    color: #303B35;
+    overflow-wrap: anywhere;
+  }
+
+  .pr-tiles {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  .pr-tile {
+    padding: 7px 8px;
+    border: 1px solid #D9E2DB;
+    border-top: 3px solid #A9B8AE;
+    border-radius: 6px;
+    background: #F7F9F7;
+    break-inside: avoid;
+  }
+
+  .pr-tile span {
+    display: block;
+    font-size: 7.5pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: #59645D;
+  }
+
+  .pr-tile strong {
+    display: block;
+    margin-top: 2px;
+    font-size: 17pt;
+    line-height: 1.1;
+    color: #063B2B;
+  }
+
+  .pr-tile.is-green { border-top-color: #17633D; }
+  .pr-tile.is-green strong { color: #17633D; }
+  .pr-tile.is-red { border-top-color: #9D3029; background: #FBEEEC; }
+  .pr-tile.is-red strong { color: #9D3029; }
+  .pr-tile.is-amber { border-top-color: #C2872B; background: #FBF5E9; }
+  .pr-tile.is-amber strong { color: #8A5A12; }
+  .pr-tile.is-plum { border-top-color: #7A4FA6; background: #F4EEF8; }
+  .pr-tile.is-plum strong { color: #5B3480; }
+
+  .pr-verdict {
+    margin: 0 0 12px;
+    padding: 7px 10px;
+    border-left: 3px solid #C2872B;
+    background: #FBF5E9;
+    font-weight: 600;
+  }
+
+  .pr-verdict.is-clear {
+    border-left-color: #17633D;
+    background: #EAF4EC;
+    color: #17633D;
+  }
+
+  .pr-block {
+    margin-bottom: 12px;
+  }
+
+  .pr-h2 {
+    margin: 0 0 5px;
+    font-size: 11.5pt;
+    color: #063B2B;
+    break-after: avoid;
+  }
+
+  .pr-h2.is-red { color: #9D3029; }
+  .pr-h2.is-amber { color: #8A5A12; }
+  .pr-h2.is-plum { color: #5B3480; }
+
+  .pr-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 9pt;
+  }
+
+  .pr-table th {
+    padding: 4px 6px;
+    border-bottom: 1.5px solid #A9B8AE;
+    background: #EDF4EF;
+    text-align: left;
+    font-weight: 700;
+    color: #303B35;
+  }
+
+  .pr-table td {
+    padding: 3.5px 6px;
+    border-bottom: 1px solid #E3EAE5;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+
+  .pr-table thead {
+    display: table-header-group; /* repeat the heading on every page */
+  }
+
+  .pr-table tr {
+    break-inside: avoid;
+  }
+
+  .pr-sections td:not(:first-child),
+  .pr-sections th:not(:first-child) {
+    width: 13%;
+    text-align: right;
+  }
+
+  .pr-total td {
+    border-top: 1.5px solid #A9B8AE;
+    border-bottom: 0;
+    font-weight: 700;
+  }
+
+  .pr-nowrap {
+    white-space: nowrap;
+  }
+
+  .pr-foot {
+    margin-top: 10px;
+    padding-top: 6px;
+    border-top: 1px solid #D9E2DB;
+    font-size: 8pt;
+    color: #6B756E;
+  }
+}
+
+/* =========================================================
+   Keyboard shortcuts window
+========================================================= */
+.shortcut-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.shortcut-table td {
+  padding: 8px 6px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+
+.shortcut-table td:first-child {
+  width: 90px;
+  white-space: nowrap;
+}
+
+.shortcut-table kbd {
+  display: inline-block;
+  min-width: 22px;
+  padding: 3px 8px;
+  border: 1px solid var(--line-dark);
+  border-bottom-width: 2.5px;
+  border-radius: 6px;
+  background: var(--surface-soft);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-align: center;
+  color: var(--text);
+}
+
+.shortcut-note {
+  margin-top: 12px;
+}
+
+.shortcuts-modal .event-modal {
+  max-width: 520px;
+}

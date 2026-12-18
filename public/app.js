@@ -4583,3 +4583,305 @@ window.addEventListener("pageshow", event => {
     attach();
   }
 })();
+
+/* =========================================================
+   Print summary: a clean summary of the audit being shown,
+   for printing or "Save as PDF". Always light colours.
+========================================================= */
+
+function isResultsShowing() {
+  return Boolean(currentAuditData && resultsSection && !resultsSection.hidden);
+}
+
+function buildPrintSummaryHtml(data, events) {
+  const esc = value => escapeHtml(cleanDisplay(value) || "");
+  const where = event => esc(normalizeDisplayLocation(getActualPageLocation(event)));
+  const total = events.length;
+  const expired = events.filter(e => e.status === "expired");
+  const upcomingCount = total - expired.length;
+  const newCards = events.filter(isNewCard);
+  const soon = events.filter(isEndingSoon)
+    .sort((a, b) => (Number(a.endsInDays) || 0) - (Number(b.endsInDays) || 0));
+  const broken = events.filter(hasLinkIssue);
+
+  // Events per page section, in page order.
+  const sections = new Map();
+  for (const event of events) {
+    const { section } = splitPageLocation(event);
+    const row = sections.get(section) || { total: 0, expired: 0, newCards: 0, soon: 0, broken: 0 };
+    row.total += 1;
+    if (event.status === "expired") row.expired += 1;
+    if (isNewCard(event)) row.newCards += 1;
+    if (isEndingSoon(event)) row.soon += 1;
+    if (hasLinkIssue(event)) row.broken += 1;
+    sections.set(section, row);
+  }
+
+  // One row per event: the same event listed in several places (for
+  // example one card per state) is shown once, with where it is listed.
+  const grouped = (items, extraKey = () => "") => {
+    const rows = new Map();
+    for (const event of items) {
+      const key = [cleanDisplay(event.title), cleanDisplay(event.date), extraKey(event)].join("|");
+      if (!rows.has(key)) rows.set(key, { event, places: [] });
+      rows.get(key).places.push(splitPageLocation(event));
+    }
+    return [...rows.values()];
+  };
+
+  const placesHtml = places => {
+    const bySection = new Map();
+    for (const { section, sub } of places) {
+      if (!bySection.has(section)) bySection.set(section, []);
+      if (sub) bySection.get(section).push(sub);
+    }
+    return [...bySection.entries()].map(([section, subs]) => {
+      if (!subs.length) return escapeHtml(section);
+      if (subs.length > 4) return `${escapeHtml(section)}: ${subs.length} states`;
+      return `${escapeHtml(section)}: ${subs.map(escapeHtml).join(", ")}`;
+    }).join("<br>");
+  };
+
+  const cardsNote = (items, rows) =>
+    rows.length < items.length
+      ? ` (${items.length} cards, ${rows.length} event${rows.length === 1 ? "" : "s"})`
+      : ` (${items.length})`;
+
+  const newRows = grouped(newCards);
+  const expiredRows = grouped(expired);
+  const soonRows = grouped(soon, e => describeEndsIn(e.endsInDays));
+  const brokenRows = grouped(broken, e => describeLinkIssue(e) || "");
+
+  const tile = (label, value, tone = "") =>
+    `<div class="pr-tile ${tone}"><span>${label}</span><strong>${value}</strong></div>`;
+
+  const list = (title, tone, head, rows, note = "") => rows.length ? `
+    <section class="pr-block">
+      <h2 class="pr-h2 ${tone}">${title}${note}</h2>
+      <table class="pr-table">
+        <thead><tr>${head.map(h => `<th>${h}</th>`).join("")}</tr></thead>
+        <tbody>${rows.join("")}</tbody>
+      </table>
+    </section>` : "";
+
+  const attention = newCards.length + soon.length + expired.length + broken.length;
+  const kind = data.kind === "scheduled" ? "Scheduled audit" : "Manual audit";
+
+  return `
+    <header class="pr-head">
+      <div>
+        <p class="pr-eyebrow">Events Content Monitor · Audit summary</p>
+        <h1>${kind}${data.runId ? ` #${escapeHtml(String(data.runId))}` : ""}</h1>
+      </div>
+      <p class="pr-printed">Printed ${escapeHtml(formatDate(new Date().toISOString()))}</p>
+    </header>
+
+    <dl class="pr-details">
+      <div><dt>Audited on</dt><dd>${escapeHtml(formatDate(data.scannedAt))}</dd></div>
+      <div><dt>Page</dt><dd>${esc(data.pageUrl)}</dd></div>
+    </dl>
+
+    <div class="pr-tiles">
+      ${tile("Events", total)}
+      ${tile("Expired", expired.length, expired.length ? "is-red" : "")}
+      ${tile("Upcoming", upcomingCount, "is-green")}
+      ${tile("Ending soon", soon.length, soon.length ? "is-plum" : "")}
+      ${tile("New cards", newCards.length, newCards.length ? "is-amber" : "")}
+      ${tile("Broken links", broken.length, broken.length ? "is-red" : "")}
+    </div>
+
+    <p class="pr-verdict ${attention ? "" : "is-clear"}">
+      ${attention
+        ? "Items that need attention are listed below."
+        : "All clear: no expired events, new cards, events ending soon or broken links."}
+    </p>
+
+    <section class="pr-block">
+      <h2 class="pr-h2">Events by page section</h2>
+      <table class="pr-table pr-sections">
+        <thead><tr><th>Section</th><th>Events</th><th>Expired</th><th>New</th><th>Ending soon</th><th>Broken links</th></tr></thead>
+        <tbody>
+          ${[...sections.entries()].map(([name, row]) => `
+            <tr><td>${escapeHtml(name)}</td><td>${row.total}</td><td>${row.expired || "–"}</td><td>${row.newCards || "–"}</td><td>${row.soon || "–"}</td><td>${row.broken || "–"}</td></tr>`).join("")}
+          <tr class="pr-total"><td>Total</td><td>${total}</td><td>${expired.length || "–"}</td><td>${newCards.length || "–"}</td><td>${soon.length || "–"}</td><td>${broken.length || "–"}</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    ${list("New cards", "is-amber", ["Event", "Date", "Page location"],
+      newRows.map(({ event: e, places }) => `<tr><td>${esc(e.title) || "Untitled event"}</td><td>${esc(e.date)}</td><td>${placesHtml(places)}</td></tr>`),
+      cardsNote(newCards, newRows))}
+    ${list("Expired events", "is-red", ["Event", "Date", "Page location"],
+      expiredRows.map(({ event: e, places }) => `<tr><td>${esc(e.title) || "Untitled event"}</td><td>${esc(e.date)}</td><td>${placesHtml(places)}</td></tr>`),
+      cardsNote(expired, expiredRows))}
+    ${list(`Events ending soon, within ${ENDING_SOON_DAYS} days`, "is-plum", ["Event", "Date", "Ends", "Page location"],
+      soonRows.map(({ event: e, places }) => `<tr><td>${esc(e.title) || "Untitled event"}</td><td>${esc(e.date)}</td><td class="pr-nowrap">${escapeHtml(describeEndsIn(e.endsInDays))}</td><td>${placesHtml(places)}</td></tr>`),
+      cardsNote(soon, soonRows))}
+    ${list("Broken registration links", "is-red", ["Event", "Page location", "Reason"],
+      brokenRows.map(({ event: e, places }) => `<tr><td>${esc(e.title) || "Untitled event"}</td><td>${placesHtml(places)}</td><td>${escapeHtml(describeLinkIssue(e) || "Link could not be opened.")}</td></tr>`),
+      cardsNote(broken, brokenRows))}
+
+    <footer class="pr-foot">Events Content Monitor · Read-only monitoring · Full details are in the Excel report.</footer>
+  `;
+}
+
+let printTitleBefore = null;
+
+function preparePrintSummary() {
+  if (!isResultsShowing()) return false;
+  let sheet = document.getElementById("printReport");
+  if (!sheet) {
+    sheet = document.createElement("div");
+    sheet.id = "printReport";
+    sheet.className = "print-report";
+    sheet.setAttribute("aria-hidden", "true");
+    document.body.appendChild(sheet);
+  }
+  sheet.innerHTML = buildPrintSummaryHtml(currentAuditData, latestResults);
+  document.documentElement.classList.add("print-summary");
+
+  // "Save as PDF" uses the page title as the file name.
+  if (printTitleBefore === null) printTitleBefore = document.title;
+  const day = String(currentAuditData.scannedAt || "").slice(0, 10);
+  document.title = `Event audit${currentAuditData.runId ? ` #${currentAuditData.runId}` : ""}${day ? ` ${day}` : ""} summary`;
+  return true;
+}
+
+function clearPrintSummary() {
+  document.documentElement.classList.remove("print-summary");
+  if (printTitleBefore !== null) {
+    document.title = printTitleBefore;
+    printTitleBefore = null;
+  }
+}
+
+function printSummary() {
+  if (!isResultsShowing()) {
+    showToast("Open or run an audit first, then print its summary.", { type: "info" });
+    return;
+  }
+  preparePrintSummary();
+  window.print();
+}
+
+// Ctrl+P while an audit is shown prints the same summary.
+window.addEventListener("beforeprint", () => {
+  if (!document.documentElement.classList.contains("print-summary")) preparePrintSummary();
+});
+window.addEventListener("afterprint", clearPrintSummary);
+
+document.getElementById("printButton")?.addEventListener("click", printSummary);
+
+/* =========================================================
+   Keyboard shortcuts (ignored while typing in a field)
+========================================================= */
+
+const SHORTCUTS = [
+  ["/", "Search the audited events"],
+  ["E", "Export the report (selected format)"],
+  ["P", "Print summary / save as PDF"],
+  ["D", "Switch dark / light mode"],
+  ["1 – 5", "Filter: All, Expired, Upcoming, New cards, Ending soon"],
+  ["Esc", "Clear the search or close a window"],
+  ["?", "Show these shortcuts"]
+];
+
+const SHORTCUT_FILTERS = ["all", "expired", "upcoming", "new", "ending-soon"];
+
+function isTypingTarget(element) {
+  if (!element) return false;
+  if (element.isContentEditable) return true;
+  const tag = element.tagName;
+  if (tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (tag !== "INPUT") return false;
+  const type = (element.getAttribute("type") || "text").toLowerCase();
+  return !["button", "checkbox", "radio", "submit", "reset", "range", "color", "file"].includes(type);
+}
+
+function openShortcutsHelp() {
+  const modal = createModal("shortcutsModal", "shortcuts-modal");
+  modal.querySelector(".event-modal-heading").innerHTML = `<h2>Keyboard shortcuts</h2>`;
+  modal.querySelector(".event-modal-body").innerHTML = `
+    <table class="shortcut-table">
+      <tbody>
+        ${SHORTCUTS.map(([key, text]) => `<tr><td><kbd>${escapeHtml(key)}</kbd></td><td>${escapeHtml(text)}</td></tr>`).join("")}
+      </tbody>
+    </table>
+    <p class="event-modal-muted shortcut-note">Shortcuts don't work while you are typing in a field. The filter, search, export and print keys need an audit on screen.</p>
+  `;
+  openModal(modal);
+}
+
+function needResults() {
+  if (isResultsShowing()) return true;
+  showToast("Open or run an audit first.", { type: "info" });
+  return false;
+}
+
+document.addEventListener("keydown", event => {
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  const key = event.key;
+  const typing = isTypingTarget(event.target);
+
+  if (key === "Escape") {
+    const search = document.getElementById("resultsSearchInput");
+    if (!document.querySelector(".event-modal-overlay.is-open") && search && search.value) {
+      search.value = "";
+      resultsSearchQuery = "";
+      renderEvents(false);
+      search.blur();
+    }
+    return;
+  }
+
+  if (typing || document.querySelector(".event-modal-overlay.is-open")) return;
+
+  if (key === "?") {
+    event.preventDefault();
+    openShortcutsHelp();
+    return;
+  }
+
+  if (key === "/") {
+    event.preventDefault();
+    if (!needResults()) return;
+    const search = document.getElementById("resultsSearchInput");
+    if (search) {
+      search.scrollIntoView({ behavior: "smooth", block: "center" });
+      search.focus({ preventScroll: true });
+      search.select();
+    }
+    return;
+  }
+
+  const lower = key.toLowerCase();
+
+  if (lower === "e") {
+    event.preventDefault();
+    if (!needResults()) return;
+    if (exportButton && !exportButton.disabled) exportResults();
+    return;
+  }
+
+  if (lower === "p") {
+    event.preventDefault();
+    printSummary();
+    return;
+  }
+
+  if (lower === "d") {
+    event.preventDefault();
+    if (window.ecmTheme) {
+      const theme = window.ecmTheme.toggle();
+      showToast(theme === "dark" ? "Dark mode on" : "Light mode on", { type: "info" });
+    }
+    return;
+  }
+
+  if (/^[1-5]$/.test(key)) {
+    event.preventDefault();
+    if (!needResults()) return;
+    const pill = document.querySelector(`#resultsFilterPills [data-filter-value="${SHORTCUT_FILTERS[Number(key) - 1]}"]`);
+    if (pill) pill.click();
+  }
+}, true); // runs before the window's own Esc handler, so Esc closes a window without also clearing the search
