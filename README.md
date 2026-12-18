@@ -82,7 +82,18 @@ website.
   one section closes another above it, the section you clicked stays where you
   clicked it instead of the page jumping. In Recent Audits, **View more** and
   **Show less** grow and shrink the list smoothly, with the older audits fading
-  in. Devices set to "reduce motion" skip the animations.
+  in. The **filter buttons** have a coloured highlight that glides to the
+  selected one (green, red for Expired, amber for New cards, plum for Ending
+  soon). The **totals count up** from 0 (about 0.9 s) once they are on screen,
+  so the count is seen even after the page scrolls to the results. Devices set
+  to "reduce motion" skip all of these animations.
+- **Pop-up messages** confirm actions: "Audit complete: 464 events checked",
+  "Report downloaded: …", "Showing audit #12 (…)", "Schedule saved: …" and
+  "Schedule disabled". They appear just under the header (top-right on desktop
+  and tablet, full width on phones), stay for 5 seconds (paused while the mouse
+  is over them) and can be closed with ×. Errors (for example an export or an
+  old audit that could not be loaded) show in red and stay until closed. The
+  usual messages in the audit and schedule panels are still shown.
 - Export to **Excel (Summary + split tabs by page section)**, **Excel (single
   sheet)** or **CSV**. The file is built on the server, so the download is the
   same as the file attached to the scheduled email. Excel uses the brand colours:
