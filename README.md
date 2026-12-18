@@ -128,6 +128,18 @@ website.
     Audit Note cells), links the website did not let us check grey. Links are
     clickable, the header row is frozen with filter arrows, and tabs print
     landscape.
+- **Print summary** (button next to Export Report, or `P` / Ctrl+P while an audit
+  is shown) opens the browser's print window, where it can be printed or saved
+  with **Save as PDF** (suggested name like "Event audit #2 2027-01-15 summary").
+  It shows the audit shown on screen: audit number and type, date, page, the six
+  totals, an "All clear" or "needs attention" line, events per page section,
+  and lists of **new cards**, **expired events**, **events ending soon** and
+  **broken links** (each only when there are any). The same event listed in
+  several places (for example one card per state) is shown once with where it
+  is listed ("Events By Location: 52 states"); counts stay per card, like the
+  email and Excel. It always prints in light colours, even in dark mode. An
+  all-clear audit fits on one A4 page; long lists continue on the next page.
+  For every card and every detail, use the Excel export.
 
 ### Scheduled audits
 - **Daily, weekly or monthly** at a chosen time and timezone, to one or more
@@ -186,6 +198,35 @@ website.
 - The Excel/CSV report is attached (same file as **Export Report** in the app).
 - The subject, the email stats, the attachment's Summary tab and the dashboard
   all come from the same saved audit, so their numbers always match.
+
+### Dark mode
+- The 🌙 / ☀️ button in the header (or the `D` key) switches between light and
+  dark. On the **first visit the dashboard follows the device setting** (a
+  laptop or phone set to dark opens it dark). After a click, the choice is
+  remembered in that browser and is used from then on, whatever the device
+  setting.
+- Covers the whole dashboard, the event details window, pop-ups, placeholders
+  and the sign-in page. The status colours stay the same family (green
+  upcoming, red expired, amber new cards, plum ending soon), a little brighter
+  so they read well on dark. The header keeps its green look (and the festive
+  theme while it runs).
+- Light mode is unchanged. Printouts are always light.
+
+### Keyboard shortcuts
+| Key | Action |
+|---|---|
+| `/` | Jump to the results search |
+| `E` | Export the report (in the selected format) |
+| `P` | Print summary / save as PDF |
+| `D` | Switch dark / light mode |
+| `1` – `5` | Filter: All, Expired, Upcoming, New cards, Ending soon |
+| `Esc` | Clear the search, or close a window |
+| `?` | Show the list of shortcuts |
+
+Shortcuts are ignored while typing in a field (URL, recipients, search) and when
+Ctrl, Alt or Cmd is held. Search, export, print and the filters need an audit on
+screen; otherwise a pop-up says "Open or run an audit first". There is no
+shortcut that starts an audit.
 
 ### Sign-in and recipients
 - With `APP_PASSWORD` set, the app asks for the team password. Sessions last
@@ -296,6 +337,8 @@ event-audit-tool/
 ├── public/
 │   ├── login.html / login.css   # Sign-in page (no branding)
 │   ├── festive.js / festive.css # Christmas / New Year look (ends after 6 Jan 2027)
+│   ├── theme.js / dark.css      # Dark mode (header button, device setting, saved choice)
+│   ├── print.css                # Print summary layout + shortcuts window
 │   ├── styles.css
 │   ├── app.js                   # Frontend logic (audit, results, exports, schedule UI)
 │   └── robots.txt               # Asks search engines not to index the tool
@@ -493,6 +536,8 @@ health and the cron trigger requires a signed-in session.
 | The scheduled report arrives twice | A local server was running old code with the live database. Pull the latest code and restart it: a local server now uses its own test data unless `USE_LIVE_DB=true`, and never sends a second report for the same time. |
 | Live schedule changed or disappeared after local testing | It was saved or disabled from a local server that used the live database. Save the real schedule again on the live site. |
 | Local Recent Audits doesn't show the live audits | Expected: a local server keeps its own history. Open the live site to see live audits, or set `USE_LIVE_DB=true`. |
+| Dashboard opens dark (or light) unexpectedly | It follows the device's dark/light setting until the 🌙 / ☀️ button is clicked once; after that the choice is remembered in that browser. Clearing the browser's site data resets it. |
+| Ctrl+P prints the whole page instead of the summary | The summary prints only while an audit is shown in the dashboard. Open an audit first, or use the **Print summary** button. |
 | Old behaviour after a deploy | Use the main domain `ecm-audit-tool.vercel.app` (not a `…-<hash>-…vercel.app` deployment URL) and press Ctrl+F5. |
 | Chrome shows "Dangerous site" | You opened the old address `events-content-monitor.vercel.app`. Use **https://ecm-audit-tool.vercel.app/** instead. |
 | Email "View report" link opens the old address | `APP_URL` in Vercel is missing or wrong. Set it to `https://ecm-audit-tool.vercel.app` and redeploy. |
