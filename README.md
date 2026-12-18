@@ -44,6 +44,11 @@ website.
 
 ### Manual audit
 - Enter the Events page URL and click **Run Event Audit** (about 45–60 seconds).
+  While it runs, a progress line shows **Opening page → Reading cards → Checking
+  links → Comparing**: a tick marks each finished step and the current one is
+  in bold. The server does not report its progress during a scan, so the steps
+  move on after typical times (about 8, 22 and 45 seconds); **Comparing** stays
+  on until the audit finishes.
 - Reads every event card: title, date/time, credits, venue, description,
   registration link, image and its location on the page
   (e.g. `EVENTS BY LOCATION / California`, `WEBINAR`). The few cards at the top of
@@ -85,8 +90,16 @@ website.
   in. The **filter buttons** have a coloured highlight that glides to the
   selected one (green, red for Expired, amber for New cards, plum for Ending
   soon). The **totals count up** from 0 (about 0.9 s) once they are on screen,
-  so the count is seen even after the page scrolls to the results. Devices set
-  to "reduce motion" skip all of these animations.
+  so the count is seen even after the page scrolls to the results. **New cards
+  glow amber** (two soft pulses) the first time they are seen after an audit is
+  shown or opened; changing a filter does not replay it. Devices set to "reduce
+  motion" skip all of these animations.
+- **Loading placeholders:** while the page loads, grey shimmering shapes fill the
+  **Latest audit** card and **Recent Audits** until the data arrives (the
+  Latest audit card disappears again if there are no audits yet). Opening an
+  older audit shows placeholder cards in the results until it loads; if it
+  cannot be loaded, the audit that was showing comes back and a red pop-up
+  explains why.
 - **Pop-up messages** confirm actions: "Audit complete: 464 events checked",
   "Report downloaded: …", "Showing audit #12 (…)", "Schedule saved: …" and
   "Schedule disabled". They appear just under the header (top-right on desktop
@@ -96,7 +109,9 @@ website.
   usual messages in the audit and schedule panels are still shown.
 - Export to **Excel (Summary + split tabs by page section)**, **Excel (single
   sheet)** or **CSV**. The file is built on the server, so the download is the
-  same as the file attached to the scheduled email. Excel uses the brand colours:
+  same as the file attached to the scheduled email. The **Export Report** button
+  shows a spinner with "Preparing…" while the file is built, then
+  "✓ Downloaded" for about 2 seconds. Excel uses the brand colours:
   - **Summary** tab: audit details, six result tiles (Events, Expired,
     Upcoming, Ending soon, New cards, Broken links), then **New Cards Found**
     (title, date, **page location**, venue, link), **Events Ending Soon** (title,
@@ -294,6 +309,11 @@ event-audit-tool/
 
 Local-only, not committed: `.env`, `data/` (SQLite database, local schedule file,
 screenshots).
+
+The repo is **not published on GitHub Pages**. The two Pages workflows
+(`static.yml`, `jekyll-gh-pages.yml`) that uploaded the whole repo as a public
+site were removed. If a copy was published before, turn it off in the GitHub
+repo → **Settings → Pages**.
 
 ---
 
