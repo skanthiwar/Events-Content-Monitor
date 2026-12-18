@@ -228,6 +228,31 @@ Ctrl, Alt or Cmd is held. Search, export, print and the filters need an audit on
 screen; otherwise a pop-up says "Open or run an audit first". There is no
 shortcut that starts an audit.
 
+### Admin dashboard
+- Open it with the **Admin** link in the header (`/admin`). It needs the normal
+  sign-in **and** a separate admin password (`ADMIN_PASSWORD`). The admin unlock
+  lasts 12 hours; **Lock admin** ends it straight away. Without
+  `ADMIN_PASSWORD` the page says the admin dashboard is turned off.
+- **Activity** for Today, This week, This month, This year or All time:
+  audits done (manual / scheduled), failed audits, emails sent, report
+  downloads (by format), average audit time and scheduled runs
+  ("ran of due", with missed and failed).
+- **Audits over time** by days, weeks, months or years (manual and scheduled
+  stacked), and a **Report downloads** chart. Hover a bar for details, or use
+  **Show as table**.
+- **Scheduled audits**: the current schedule, how many runs were due, ran,
+  failed or were missed, and the dates of missed or failed runs. A run counts
+  as missed when its time passed (more than 15 minutes ago) with no audit.
+- **Website status over time**: events, expired, new cards, ending soon and
+  broken links from the last audit in each period.
+- **Recent activity**: the latest 50 audits, downloads and schedule changes.
+- Counts come from a separate **activity log** that is never trimmed, so the
+  totals keep growing even though Recent Audits keeps only the last 10. When
+  the log starts, it copies in the audits already in history. Downloads and
+  schedule changes count from then on; print summaries are not counted.
+- Times are India time (IST, `SCHEDULE_TIMEZONE`); weeks start on Monday.
+  Works in light and dark mode, on phones, and has a **Print** button.
+
 ### Sign-in and recipients
 - With `APP_PASSWORD` set, the app asks for the team password. Sessions last
   7 days; **Sign out** is in the header. After 10 wrong attempts from one address,
@@ -333,12 +358,14 @@ event-audit-tool/
 │   └── index.js                 # Vercel entry point (exports the Express app)
 ├── assets/                      # Logos / favicon (signed-in users only)
 ├── views/
-│   └── index.html               # Dashboard UI, sent by the server only after sign-in
+│   ├── index.html               # Dashboard UI, sent by the server only after sign-in
+│   └── admin.html               # Admin dashboard page (/admin)
 ├── public/
 │   ├── login.html / login.css   # Sign-in page (no branding)
 │   ├── festive.js / festive.css # Christmas / New Year look (ends after 6 Jan 2027)
 │   ├── theme.js / dark.css      # Dark mode (header button, device setting, saved choice)
 │   ├── print.css                # Print summary layout + shortcuts window
+│   ├── admin.js / admin.css     # Admin dashboard (unlock, tiles, charts, activity)
 │   ├── styles.css
 │   ├── app.js                   # Frontend logic (audit, results, exports, schedule UI)
 │   └── robots.txt               # Asks search engines not to index the tool
@@ -409,6 +436,8 @@ Set these in `.env` locally and in **Vercel → Settings → Environment Variabl
 | `SCHEDULE_GRACE_MINUTES` | No | How late a trigger may arrive and still start a run (default `180`) |
 | `SCAN_TIME_BUDGET_MS` | No | Time budget for one audit (default `230000` on Vercel) |
 | `APP_PASSWORD` | Recommended | Team password for signing in. Empty = sign-in turned off. Changing it signs everyone out. |
+| `ADMIN_PASSWORD` | No | Separate password for the admin dashboard (`/admin`), needed on top of the sign-in. Use a different one from `APP_PASSWORD`. Empty = admin dashboard turned off. |
+| `ADMIN_SESSION_HOURS` | No | How long the admin unlock lasts (default `12`) |
 | `ALLOWED_EMAIL_DOMAINS` | No | Comma-separated domains allowed to receive reports, e.g. `aristasystems.in,standardprocess.com`. Empty = any address. |
 | `APP_URL` | Recommended | App address used in email links. Set it to `https://ecm-audit-tool.vercel.app` (no slash at the end). If empty, Vercel's default production domain is used. |
 | `AUDIT_HISTORY_LIMIT` | No | Number of audits kept in history (default `10`) |
@@ -516,6 +545,9 @@ schedule immediately.
 | `POST /api/export` | Same, for results that are not in the history (body: `results`, `format`, `tz`). |
 | `POST /api/login` / `POST /api/logout` / `GET /api/session` | Sign in, sign out, sign-in status. |
 | `GET /api/health` | Configuration and database status (never returns secret values). |
+| `GET /admin` | Admin dashboard page (redirects to sign-in when signed out). |
+| `POST /api/admin/login` / `POST /api/admin/logout` / `GET /api/admin/session` | Unlock with the admin password, lock again, admin status. 10 wrong attempts from one address block it for 15 minutes. |
+| `GET /api/admin/stats` | Totals per period, chart data, scheduled runs (due / ran / failed / missed) and recent activity. Returns `403` without the admin unlock. |
 
 When `APP_PASSWORD` is set, every `/api/` route except login, logout, session,
 health and the cron trigger requires a signed-in session.
@@ -538,6 +570,9 @@ health and the cron trigger requires a signed-in session.
 | Local Recent Audits doesn't show the live audits | Expected: a local server keeps its own history. Open the live site to see live audits, or set `USE_LIVE_DB=true`. |
 | Dashboard opens dark (or light) unexpectedly | It follows the device's dark/light setting until the 🌙 / ☀️ button is clicked once; after that the choice is remembered in that browser. Clearing the browser's site data resets it. |
 | Ctrl+P prints the whole page instead of the summary | The summary prints only while an audit is shown in the dashboard. Open an audit first, or use the **Print summary** button. |
+| Admin page says "turned off" | `ADMIN_PASSWORD` is not set in Vercel, or the app was not redeployed after adding it. |
+| Admin totals look lower than expected | The activity log counts from when it started (plus the audits that were in history then). Downloads and schedule changes before that are not known. |
+| A scheduled run shows as missed | No audit ran within 30 minutes of that time. Check the pg_cron job and Vercel logs for that time. Runs from the last 15 minutes are not judged yet. |
 | Old behaviour after a deploy | Use the main domain `ecm-audit-tool.vercel.app` (not a `…-<hash>-…vercel.app` deployment URL) and press Ctrl+F5. |
 | Chrome shows "Dangerous site" | You opened the old address `events-content-monitor.vercel.app`. Use **https://ecm-audit-tool.vercel.app/** instead. |
 | Email "View report" link opens the old address | `APP_URL` in Vercel is missing or wrong. Set it to `https://ecm-audit-tool.vercel.app` and redeploy. |
