@@ -877,16 +877,16 @@ function addResultsUiStyles() {
     }
 
     .results-section .stat-card.new-stat {
-      background: linear-gradient(155deg, #F4F8FE 0%, #E2EDFB 100%) !important;
-      border-color: #A9C4EA !important;
+      background: linear-gradient(155deg, #FFFBF2 0%, #FBEFD6 100%) !important;
+      border-color: #E3C58C !important;
     }
 
     .results-section .stat-card.new-stat::after {
-      background: #1F5FA8 !important;
+      background: #C2872B !important;
     }
 
     .results-section .stat-card.new-stat strong {
-      color: #1F5FA8 !important;
+      color: #8A5A12 !important;
     }
 
     .results-section .stat-card .stat-hint {
@@ -904,18 +904,18 @@ function addResultsUiStyles() {
     }
 
     .results-section .stat-card.new-stat.is-clickable .stat-hint {
-      color: #1F5FA8 !important;
+      color: #8A5A12 !important;
     }
 
     .results-section .stat-card.new-stat.is-clickable:hover,
     .results-section .stat-card.new-stat.is-clickable:focus-visible {
       outline: none;
-      box-shadow: 0 12px 26px rgba(31, 95, 168, 0.18) !important;
+      box-shadow: 0 12px 26px rgba(194, 135, 43, 0.22) !important;
     }
 
     .results-section .stat-card.new-stat.is-active {
-      border-color: #1F5FA8 !important;
-      box-shadow: 0 0 0 2px rgba(31, 95, 168, 0.28) !important;
+      border-color: #C2872B !important;
+      box-shadow: 0 0 0 2px rgba(194, 135, 43, 0.32) !important;
     }
 
     .results-section .filter-row {
@@ -1026,8 +1026,8 @@ function addResultsUiStyles() {
     }
 
     .results-filter-pill.is-new-pill.is-active {
-      background: linear-gradient(135deg, #2A6FBE 0%, #1F5FA8 100%);
-      border-color: #1F5FA8;
+      background: linear-gradient(135deg, #D99A2B 0%, #B8791F 100%);
+      border-color: #9C6618;
       color: #FFFFFF;
     }
 
@@ -2533,6 +2533,40 @@ if (eventList) {
       openEventGroups.delete(details.dataset.groupKey);
     }
   }, true);
+
+  // One section open at a time: opening a section (or a state inside
+  // Events By Location) closes the other open one at the same level.
+  // "Expand all" and active filters/searches are not affected.
+  eventList.addEventListener("click", event => {
+    const summary = event.target.closest("details.event-group > summary");
+    if (!summary || isEventListNarrowed()) return;
+    const details = summary.parentElement;
+    if (details.open) return; // this click closes it
+
+    const container = details.parentElement;
+    const before = summary.getBoundingClientRect().top;
+    let closedAbove = false;
+    [...container.children].forEach(other => {
+      if (other !== details && other.matches("details.event-group[open]")) {
+        if (other.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING) closedAbove = true;
+        other.open = false;
+        openEventGroups.delete(other.dataset.groupKey);
+      }
+    });
+
+    // A section closing above would make the page jump: bring the clicked
+    // header back to where the user clicked it.
+    if (closedAbove) {
+      requestAnimationFrame(() => {
+        const after = summary.getBoundingClientRect().top;
+        window.scrollBy({ top: after - before });
+        const headerOffset = 100;
+        if (summary.getBoundingClientRect().top < headerOffset) {
+          window.scrollBy({ top: summary.getBoundingClientRect().top - headerOffset });
+        }
+      });
+    }
+  });
 
   eventList.addEventListener("click", event => {
     const action = event.target.closest("[data-groups-action]");

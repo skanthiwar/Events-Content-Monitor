@@ -2286,11 +2286,11 @@ function excelColumnLetter(index) {
 }
 
 const REPORT_EXTRA_COLORS = {
-  newBg: "FFE7F0FB",
-  newText: "FF1F5FA8",
-  newBorder: "FFB9D0EC",
-  noteText: "FF8A5A12",
-  noteBg: "FFFFF6E5",
+  newBg: "FFFBF5E9",
+  newText: "FF8A5A12",
+  newBorder: "FFC2872B",
+  noteText: "FF5F6B64",
+  noteBg: "FFF1F3F1",
   gold: "FFC2872B",
   goldSoft: "FFFBF5E9",
   link: "FF00573D"
@@ -2397,9 +2397,9 @@ function populateStyledAuditSheet(worksheet, headers, eventRows, metaInfo = {}) 
       { text: " Expired ", font: { name: XL_FONT, size: 9.5, bold: true, color: { argb: BRAND_COLORS.expiredText } } },
       { text: "= red row     ", font: { name: XL_FONT, size: 9.5, color: { argb: BRAND_COLORS.textMuted } } },
       { text: " New ", font: { name: XL_FONT, size: 9.5, bold: true, color: { argb: REPORT_EXTRA_COLORS.newText } } },
-      { text: "= new card (blue)     ", font: { name: XL_FONT, size: 9.5, color: { argb: BRAND_COLORS.textMuted } } },
+      { text: "= new card (amber)     ", font: { name: XL_FONT, size: 9.5, color: { argb: BRAND_COLORS.textMuted } } },
       { text: " Not checked ", font: { name: XL_FONT, size: 9.5, bold: true, color: { argb: REPORT_EXTRA_COLORS.noteText } } },
-      { text: "= link the website did not let us check (amber)     ", font: { name: XL_FONT, size: 9.5, color: { argb: BRAND_COLORS.textMuted } } },
+      { text: "= link the website did not let us check (grey)     ", font: { name: XL_FONT, size: 9.5, color: { argb: BRAND_COLORS.textMuted } } },
       { text: "Use the filter arrows in the header row to show only what you need.", font: { name: XL_FONT, size: 9.5, italic: true, color: { argb: BRAND_COLORS.textMuted } } }
     ]
   };
@@ -2940,7 +2940,7 @@ async function emailScheduledReport(settings, results) {
   const newPreviewHtml = topNew.length
     ? `
       <div style="margin-top: 20px;">
-        <div style="font-size: 12px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1F5FA8; margin-bottom: 8px;">
+        <div style="font-size: 12px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #8A5A12; margin-bottom: 8px;">
           New Cards Found (${newEventsList.length})
         </div>
         <ul style="margin: 0; padding-left: 18px; color: #303B35; font-size: 13.5px;">
@@ -3108,9 +3108,9 @@ async function emailScheduledReport(settings, results) {
                 <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; color: #17633D;">Upcoming</div>
                 <div style="font-size: 22px; font-weight: 700; color: #17633D; margin-top: 2px;">${results.upcoming}</div>
               </td>
-              <td style="width: 25%; background: #E7F0FB; border: 1px solid #C5D8F0; border-radius: 10px; padding: 12px 6px; text-align: center;">
-                <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; color: #1F5FA8;">New Cards</div>
-                <div style="font-size: 22px; font-weight: 700; color: #1F5FA8; margin-top: 2px;">${newCount}</div>
+              <td style="width: 25%; background: #FBF5E9; border: 1px solid #E3C58C; border-radius: 10px; padding: 12px 6px; text-align: center;">
+                <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; color: #8A5A12;">New Cards</div>
+                <div style="font-size: 22px; font-weight: 700; color: #8A5A12; margin-top: 2px;">${newCount}</div>
               </td>
             </tr>
           </table>

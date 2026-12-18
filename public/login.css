@@ -279,8 +279,8 @@ body {
 }
 
 .row-status.new {
-  background: rgba(120, 175, 240, 0.22);
-  color: #cfe3fb;
+  background: rgba(232, 176, 74, 0.24);
+  color: #fce3ae;
 }
 
 .row-status.gone {

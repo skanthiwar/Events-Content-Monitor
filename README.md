@@ -54,18 +54,36 @@ website.
   dates, broken or blocked registration links, missing links.
 - Takes a **screenshot of each expired card** as evidence (kept for 30 days).
 - Results dashboard with totals (events, expired, upcoming, **new cards found**),
-  status filter, search and an event details window. Click **New Cards Found** to
-  show only the cards that were not in the previous audit. Broken registration
-  links show as an alert above the list (only when there are any), with the list
-  of broken links and the reason for each.
+  quick filters (**All / Expired / Upcoming / New cards**), search and an event
+  details window. Click **New Cards Found** (or the **New cards** filter) to see
+  only the new cards and **where they are on the page**. New cards are shown in
+  amber and get a gold **New card** badge. Broken registration links show as an alert above the list
+  (only when there are any), with the reason for each.
+- **Audited Events are grouped by page section**, in the same order as the
+  website (Upcoming Events, Webinar, Seminar, Continuing Education, Conference,
+  Veterinary, Events By Location). Sections start **folded**, so the page stays
+  short, and opening one section closes the one that was open. Events By
+  Location opens into one folded group per state. Each section
+  header shows its number of events and a **new**, **expired** or **broken link**
+  marker when it has one. **Expand all / Collapse all** buttons are above the
+  list. With a filter or search active, only the matching sections are shown,
+  already open. A **Back to top** button appears while scrolling the results.
 - Export to **Excel (Summary + split tabs by page section)**, **Excel (single
   sheet)** or **CSV**. The file is built on the server, so the download is the
-  same as the file attached to the scheduled email:
-  - **Summary** tab: audit details, results, changes since the last audit, and
-    lists of new cards, removed cards, broken links (with reasons) and expired cards.
-  - Every event row has **Change Since Last Audit** (New card, Newly expired,
-    Link broke, Link fixed) and **Registration Link Check** (OK, Broken + reason,
-    Not checked + why). New cards are highlighted blue, expired and broken red.
+  same as the file attached to the scheduled email. Excel uses the brand colours:
+  - **Summary** tab: audit details, five result tiles (Events, Expired,
+    Upcoming, New cards, Broken links), then **New Cards Found** (title, date,
+    **page location**, venue, link), **Expired Events** (with screenshot link),
+    **Broken Registration Links** (with the reason) and **Events by Page
+    Section** (events, expired, new cards and broken links per tab).
+  - Event tabs (All Events + one per page section) and the CSV have 12 columns:
+    Status, **New Card**, Event Title, Date & Time, **Page Location**, Venue,
+    CE Credits, Registration Link (Working / Broken + reason / Not checked + why),
+    Registration URL, Description, Audit Note, Expired Card Screenshot.
+  - Each event tab has a totals line and a colour key: expired rows red, new
+    cards amber, links the website did not let us check grey. Links are
+    clickable, the header row is frozen with filter arrows, and tabs print
+    landscape.
 
 ### Scheduled audits
 - **Daily, weekly or monthly** at a chosen time and timezone, to one or more
@@ -86,27 +104,31 @@ website.
 - Refreshing the page resets the schedule form to its defaults and clears the
   recipients; the active schedule stays visible in the status line.
 
-### Audit history and changes
+### Audit history and new cards
 - Every manual and scheduled audit is saved (latest 10, in Supabase; SQLite locally). Recent Audits shows the 2 newest; **View more** shows the rest.
-- **Recent Audits** lists them with totals and what changed; **View**
-  opens any past report in the dashboard. The **Latest audit** card shows the most
-  recent one at a glance.
-- Each audit is compared with the previous audit of the same page:
-  **newly expired** events, **links that broke**, **new** and **removed** events,
-  and **links fixed**. Click a number to show only those events; event cards get
-  a matching badge.
-- If the number of cards suddenly drops by more than half, the audit is flagged
-  ("Check the page"), because that usually means the page layout changed or did
-  not load fully.
+- **Recent Audits** lists them with totals and the number of **new cards**;
+  **View** opens any past report in the dashboard. The **Latest audit** card
+  shows the most recent one at a glance, including the new cards and where they
+  are on the page.
+- **How new cards are found:** behind the scenes each audit is matched against
+  the previous audit of the same page (by title, date, venue and page location),
+  and any card that was not there before is marked **New card**. Only new cards
+  are shown. No other comparison (removed cards, newly expired, links that broke
+  or were fixed) is shown in the app, email or reports.
+- If far fewer cards than usual are found, the audit shows a short **"Check the
+  page"** warning, because that usually means the page layout changed or did not
+  load fully.
 - An audit that finds **0 cards is never saved** as a result (a manual audit
-  shows an error instead). Comparisons also skip any older 0-card audit, so one
-  failed page load can never make the next audit report every card as new.
+  shows an error instead). New-card matching also skips any older 0-card audit,
+  so one failed page load can never make the next audit report every card as new.
 
 ### Report email
-- Summary in the email body: totals (including **new cards**), broken
-  registration links, changes since the last audit, lists of new cards, broken
-  links (with reasons) and expired listings, the actions needed, and an **Open
-  Full Report in the App** button that opens that exact audit.
+- Summary in the email body: totals (Total, Expired, Upcoming, **New cards**),
+  broken registration links, **New Cards Found** with each card's page
+  location, broken links (with reasons), expired listings, the actions needed,
+  and an **Open Full Report in the App** button that opens that exact audit.
+- The subject shows the result and, when there are any, the number of new
+  cards, e.g. `Event Audit Summary: All Clear (464 Scanned) · 3 New Cards · Dec 18, 2026`.
 - The Excel/CSV report is attached (same file as **Export Report** in the app).
 - The subject, the email stats, the attachment's Summary tab and the dashboard
   all come from the same saved audit, so their numbers always match.
@@ -149,8 +171,8 @@ Supabase pg_cron (every minute) ──pg_net──► /api/cron/scheduled-scan
 2. **Extract** all `.event-card` elements and their tab / section labels. A card
    outside any tab or accordion uses the title of the section just above its grid
    (on this page, `Upcoming Events`). Audits saved before this change had a blank
-   location for those cards; change detection treats them as the same cards, so
-   they are not reported as new or removed.
+   location for those cards; new-card matching treats them as the same cards, so
+   they are not reported as new.
 3. **Classify** each event by its end time.
 4. **Check registration links**, once per unique URL (the page reuses about 30
    links across about 519 cards), with a GET retry when a site rejects HEAD
@@ -364,7 +386,7 @@ schedule immediately.
 | `GET /api/cron/scheduled-scan` | Trigger endpoint. Requires `Authorization: Bearer <CRON_SECRET>`. Runs the schedule if it is due and answers `202` immediately. `?wait=1` waits for the result; `?force=1` runs now even if not due. |
 | `GET /api/screenshots/:eventId` | PNG screenshot of an expired event card. |
 | `GET /api/history` | Latest audits (summary, newest first). |
-| `GET /api/history/:id` | Full report of one audit, including its changes. |
+| `GET /api/history/:id` | Full report of one audit, including which cards are new. |
 | `GET /api/history/:id/export?format=&tz=` | Download the report of a saved audit (`xlsx-tabs`, `xlsx-single` or `csv`), the same file as the email attachment. |
 | `POST /api/export` | Same, for results that are not in the history (body: `results`, `format`, `tz`). |
 | `POST /api/login` / `POST /api/logout` / `GET /api/session` | Sign in, sign out, sign-in status. |

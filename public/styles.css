@@ -2986,13 +2986,13 @@ a:focus-visible {
 }
 
 .last-audit-stats .is-new {
-  border-color: #C5D8F0;
-  background: #F1F6FD;
-  color: #1F4F86;
+  border-color: #E3C58C;
+  background: #FBF5E9;
+  color: #8A5A12;
 }
 
 .last-audit-stats .is-new strong {
-  color: #1F5FA8;
+  color: #8A5A12;
 }
 
 .last-audit-changes {
@@ -3016,15 +3016,15 @@ a:focus-visible {
 .last-audit-new {
   margin-top: 12px;
   padding: 10px 12px;
-  border: 1px solid #C5D8F0;
-  border-left: 3px solid #1F5FA8;
+  border: 1px solid #E3C58C;
+  border-left: 3px solid #C2872B;
   border-radius: 10px;
-  background: #F6F9FE;
+  background: #FFFBF2;
 }
 
 .last-audit-new-title {
   margin: 0 0 6px;
-  color: #1F5FA8;
+  color: #8A5A12;
   font-size: 11.5px;
   font-weight: 800;
   letter-spacing: 0.9px;
@@ -3054,7 +3054,7 @@ a:focus-visible {
 }
 
 .last-audit-new li span {
-  color: #1F4F86;
+  color: #8A5A12;
   font-size: 12.5px;
   font-weight: 600;
   overflow-wrap: anywhere;
@@ -3062,7 +3062,7 @@ a:focus-visible {
 
 .last-audit-more {
   margin: 8px 0 0;
-  color: #1F4F86;
+  color: #8A5A12;
   font-size: 12.5px;
   font-weight: 700;
 }
@@ -3396,9 +3396,10 @@ a:focus-visible {
 }
 
 .event-change-tag.is-new {
-  background: var(--surface-green);
-  color: var(--green);
-  border: 1px solid #CDE2D2;
+  background: linear-gradient(135deg, #F6DFA8 0%, #EBC572 100%);
+  color: #6B4308;
+  border: 1px solid #C2872B;
+  font-weight: 800;
 }
 
 .event-change-tag.is-newly-expired,
@@ -4071,8 +4072,8 @@ html:not(.auth-pending) .app-shell > :nth-child(6) { animation-delay: 240ms; }
 }
 
 .intro-scan-row b.is-new {
-  background: rgba(120, 175, 240, 0.24);
-  color: #CFE3FB;
+  background: rgba(232, 176, 74, 0.26);
+  color: #FCE3AE;
 }
 
 .intro-scan-row b.is-warn {
@@ -4179,7 +4180,7 @@ html:not(.auth-pending) .app-shell > :nth-child(6) { animation-delay: 240ms; }
 
 /* Recent Audits: "New cards" column */
 .history-changes.has-new {
-  color: #1F5FA8;
+  color: #8A5A12;
   font-weight: 700;
 }
 
@@ -4250,9 +4251,11 @@ html:not(.auth-pending) .app-shell > :nth-child(6) { animation-delay: 240ms; }
   cursor: pointer;
 }
 
-.event-groups-toggle:hover {
-  border-color: var(--green);
-  background: var(--surface-green);
+.results-section .event-groups-toggle:hover,
+.results-section .event-groups-toggle:focus-visible {
+  border-color: var(--green) !important;
+  background: var(--surface-green) !important;
+  color: var(--green-deep) !important;
 }
 
 .event-group {
@@ -4346,9 +4349,9 @@ html:not(.auth-pending) .app-shell > :nth-child(6) { animation-delay: 240ms; }
 }
 
 .event-group-badge.is-new {
-  background: #E7F0FB;
-  color: #1F5FA8;
-  border: 1px solid #B9D0EC;
+  background: #FBF5E9;
+  color: #8A5A12;
+  border: 1px solid #C2872B;
 }
 
 .event-group-badge.is-expired,
