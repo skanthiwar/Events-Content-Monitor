@@ -254,7 +254,21 @@ app.get("/favicon.ico", (req, res) => {
 // POSTGRES_URL instead, so accept that (and DATABASE_URL) as well.
 const DB_URL_ENV_NAMES = ["SUPABASE_DB_URL", "POSTGRES_URL", "DATABASE_URL"];
 const DB_URL_ENV_NAME = DB_URL_ENV_NAMES.find(name => String(process.env[name] || "").trim()) || null;
-const SUPABASE_DB_URL = DB_URL_ENV_NAME ? process.env[DB_URL_ENV_NAME].trim() : "";
+// A local server is for testing: it keeps its schedule, audits and history
+// in data/event-audit.db and never touches the live database, even when
+// .env has the live connection string. Set USE_LIVE_DB=true to connect a
+// local server to the live database on purpose. Vercel always uses it.
+const USE_LIVE_DB = IS_VERCEL || /^(1|true|yes)$/i.test(String(process.env.USE_LIVE_DB || "").trim());
+const LIVE_DB_IGNORED = Boolean(DB_URL_ENV_NAME) && !USE_LIVE_DB;
+const SUPABASE_DB_URL = DB_URL_ENV_NAME && USE_LIVE_DB ? process.env[DB_URL_ENV_NAME].trim() : "";
+
+if (LIVE_DB_IGNORED) {
+  console.log(
+    `Local test mode: ${DB_URL_ENV_NAME} is set but not used, so schedules and audits stay on this computer (data/event-audit.db). Set USE_LIVE_DB=true in .env to use the live database.`
+  );
+} else if (SUPABASE_DB_URL && !IS_VERCEL) {
+  console.log("USE_LIVE_DB=true: this local server is using the LIVE database. Saving a schedule here changes the live schedule.");
+}
 
 /**
  * pg lets "sslmode=..." in the URL override the `ssl` option below, which
@@ -4130,7 +4144,8 @@ app.all("/api/cron/scheduled-scan", async (req, res) => {
 app.get("/api/health", async (req, res) => {
   const database = {
     configured: Boolean(pgPool),
-    variableUsed: DB_URL_ENV_NAME,
+    variableUsed: SUPABASE_DB_URL ? DB_URL_ENV_NAME : null,
+    localTestMode: LIVE_DB_IGNORED,
     connected: false,
     error: null
   };
@@ -4143,6 +4158,8 @@ app.get("/api/health", async (req, res) => {
     } catch (error) {
       database.error = error.message;
     }
+  } else if (LIVE_DB_IGNORED) {
+    database.error = "Local test mode: the live database is not used (set USE_LIVE_DB=true to use it). Data is kept in data/event-audit.db.";
   } else {
     database.error = `None of ${DB_URL_ENV_NAMES.join(", ")} is set for this deployment.`;
   }

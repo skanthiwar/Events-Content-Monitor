@@ -256,11 +256,17 @@ npm start               # or: npm run dev  (restarts on file changes)
 
 Open http://localhost:3000.
 
-- Without `SUPABASE_DB_URL`, the schedule is kept in `data/schedule.json` and runs
-  with `node-cron` while the server is running.
-- With `SUPABASE_DB_URL`, the local server reads and writes the **same schedule and
-  status as production**. Be careful: saving or disabling a schedule locally changes
-  the live one.
+- **The local server is for testing and is kept apart from the live site.** Even
+  when `.env` has `SUPABASE_DB_URL`, a local server does not use it: its schedule
+  (`data/schedule.json`), audits and history stay in `data/event-audit.db`, and
+  the schedule runs with `node-cron` while the server is running. A schedule saved
+  locally never changes or triggers the live one, and the live schedule never runs
+  on your computer. Local scheduled audits still email the recipients you enter
+  locally (using the SMTP settings in `.env`).
+- To connect a local server to the **live** database on purpose, add
+  `USE_LIVE_DB=true` to `.env`. It then reads and writes the same schedule,
+  audits and history as production. Even then, a scheduled time is claimed in the
+  database first, so the local server and Vercel never both send the report.
 
 ---
 
@@ -272,6 +278,7 @@ Set these in `.env` locally and in **Vercel → Settings → Environment Variabl
 | Variable | Required | Description |
 |---|---|---|
 | `SUPABASE_DB_URL` | Yes (Vercel) | Supabase **Transaction pooler** connection string (port `6543`), with the database password filled in. `POSTGRES_URL` or `DATABASE_URL` are also accepted. |
+| `USE_LIVE_DB` | No (local only) | Leave unset or `false` to keep a local server separate from the live site (its own schedule, audits and history in `data/event-audit.db`). `true` connects a local server to the live database. Ignored on Vercel. |
 | `CRON_SECRET` | Yes (Vercel) | Long random string. The trigger must send `Authorization: Bearer <CRON_SECRET>`. Generate one with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` |
 | `SMTP_HOST` | Yes | SMTP server host |
 | `SMTP_PORT` | Yes | Usually `587` (or `465` with `SMTP_SECURE=true`) |
