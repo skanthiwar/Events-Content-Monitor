@@ -2543,55 +2543,163 @@ if (eventList) {
     }
   }, true);
 
-  // One section open at a time: opening a section (or a state inside
-  // Events By Location) closes the other open one at the same level.
-  // "Expand all" and active filters/searches are not affected.
+  // Sections open and close with a short slide. One section is open at a
+  // time: opening a section (or a state inside Events By Location) closes the
+  // other open one at the same level. Active filters/searches are not affected.
   eventList.addEventListener("click", event => {
     const summary = event.target.closest("details.event-group > summary");
-    if (!summary || isEventListNarrowed()) return;
+    if (!summary || !eventList.contains(summary)) return;
+    event.preventDefault();
     const details = summary.parentElement;
-    if (details.open) return; // this click closes it
+    const opening = !details.open || details.classList.contains("is-closing");
 
-    const container = details.parentElement;
-    const before = summary.getBoundingClientRect().top;
+    if (!opening) {
+      setEventGroupOpen(details, false);
+      return;
+    }
+
+    const startTop = summary.getBoundingClientRect().top;
     let closedAbove = false;
-    [...container.children].forEach(other => {
-      if (other !== details && other.matches("details.event-group[open]")) {
-        if (other.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING) closedAbove = true;
-        other.open = false;
-        openEventGroups.delete(other.dataset.groupKey);
-      }
-    });
-
-    // A section closing above would make the page jump: bring the clicked
-    // header back to where the user clicked it.
-    if (closedAbove) {
-      requestAnimationFrame(() => {
-        const after = summary.getBoundingClientRect().top;
-        window.scrollBy({ top: after - before });
-        const headerOffset = 100;
-        if (summary.getBoundingClientRect().top < headerOffset) {
-          window.scrollBy({ top: summary.getBoundingClientRect().top - headerOffset });
+    if (!isEventListNarrowed()) {
+      [...details.parentElement.children].forEach(other => {
+        if (other !== details && other.matches("details.event-group[open]:not(.is-closing)")) {
+          if (other.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING) closedAbove = true;
+          setEventGroupOpen(other, false);
         }
       });
     }
+    setEventGroupOpen(details, true);
+
+    // A section closing above would pull the clicked header up the page:
+    // keep it where it was clicked (below the sticky header) while it shrinks.
+    if (closedAbove) holdElementOnScreen(summary, Math.max(startTop, GROUP_HEADER_OFFSET));
   });
 
   eventList.addEventListener("click", event => {
     const action = event.target.closest("[data-groups-action]");
     if (!action) return;
     const open = action.dataset.groupsAction === "open";
+    const anchorTop = action.getBoundingClientRect().top;
     eventList.querySelectorAll("details.event-group").forEach(details => {
+      const topLevel = details.classList.contains("level-1");
       if (open) {
-        openEventGroups.add(details.dataset.groupKey);
-        details.open = true;
-        fillEventGroup(details);
-      } else {
-        openEventGroups.delete(details.dataset.groupKey);
-        details.open = false;
+        // Sections slide open; the states inside open with them.
+        setEventGroupOpen(details, true, { animate: topLevel });
+      } else if (topLevel) {
+        setEventGroupOpen(details, false);
+      } else if (details.open) {
+        // States close once their section has finished sliding shut.
+        setTimeout(() => setEventGroupOpen(details, false, { animate: false }), GROUP_ANIM_MS);
       }
     });
+    holdElementOnScreen(action, anchorTop);
   });
+}
+
+/* ---------- Smooth open / close for the event sections ---------- */
+
+const GROUP_ANIM_MS = 320;
+const GROUP_HEADER_OFFSET = 100;
+const GROUP_EASING = "cubic-bezier(0.4, 0, 0.2, 1)";
+const eventGroupAnimations = new WeakMap();
+
+function prefersReducedMotion() {
+  return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+}
+
+function easeInOut(t) {
+  return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+}
+
+function setEventGroupOpen(details, open, { animate = true } = {}) {
+  const body = details.querySelector(":scope > .event-group-body");
+  const running = eventGroupAnimations.get(details);
+  const fromHeight = running && body ? body.getBoundingClientRect().height : null;
+  if (running) {
+    running.onfinish = null;
+    running.oncancel = null;
+    running.cancel();
+    eventGroupAnimations.delete(details);
+  }
+  details.classList.remove("is-closing");
+
+  const canAnimate = animate && body && typeof body.animate === "function" && !prefersReducedMotion();
+
+  if (open) {
+    const wasOpen = details.open;
+    details.open = true;
+    fillEventGroup(details);
+    if (!canAnimate || (wasOpen && fromHeight === null)) {
+      if (body) body.style.overflow = "";
+      return;
+    }
+    const toHeight = body.scrollHeight;
+    const start = fromHeight ?? 0;
+    body.style.overflow = "hidden";
+    const animation = body.animate(
+      [
+        { height: `${start}px`, opacity: start ? 1 : 0 },
+        { height: `${toHeight}px`, opacity: 1 }
+      ],
+      { duration: GROUP_ANIM_MS, easing: GROUP_EASING }
+    );
+    eventGroupAnimations.set(details, animation);
+    animation.onfinish = () => {
+      body.style.overflow = "";
+      eventGroupAnimations.delete(details);
+    };
+    animation.oncancel = () => {
+      body.style.overflow = "";
+    };
+    return;
+  }
+
+  if (!details.open) return;
+  if (!canAnimate) {
+    details.open = false;
+    return;
+  }
+  const start = fromHeight ?? body.getBoundingClientRect().height;
+  details.classList.add("is-closing");
+  body.style.overflow = "hidden";
+  const animation = body.animate(
+    [
+      { height: `${start}px`, opacity: 1 },
+      { height: "0px", opacity: 0 }
+    ],
+    { duration: GROUP_ANIM_MS, easing: GROUP_EASING, fill: "forwards" }
+  );
+  eventGroupAnimations.set(details, animation);
+  animation.onfinish = () => {
+    eventGroupAnimations.delete(details);
+    details.classList.remove("is-closing");
+    details.open = false;
+    animation.cancel();
+    body.style.overflow = "";
+  };
+  animation.oncancel = () => {
+    body.style.overflow = "";
+  };
+}
+
+// While sections above an element grow or shrink, scroll the page frame by
+// frame so the element glides to targetTop (px from the top of the window)
+// instead of jumping.
+function holdElementOnScreen(element, targetTop) {
+  if (!element) return;
+  const startTop = element.getBoundingClientRect().top;
+  const started = performance.now();
+  const reduce = prefersReducedMotion();
+  const step = now => {
+    const progress = reduce ? 1 : Math.min(1, (now - started) / GROUP_ANIM_MS);
+    const desired = startTop + (targetTop - startTop) * easeInOut(progress);
+    const delta = element.getBoundingClientRect().top - desired;
+    if (Math.abs(delta) >= 0.5) {
+      window.scrollTo({ top: window.scrollY + delta, behavior: "instant" });
+    }
+    if (now - started < GROUP_ANIM_MS + 60) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
 }
 
 function buildEventCard({ event, index }, displayIdx) {
@@ -3208,15 +3316,81 @@ function renderHistory(data) {
     more.textContent = historyShowAll
       ? "Show less"
       : `View more (${hiddenCount} older audit${hiddenCount === 1 ? "" : "s"})`;
-    more.addEventListener("click", () => {
-      historyShowAll = !historyShowAll;
-      renderHistory(lastHistoryData);
-      if (!historyShowAll) {
-        document.getElementById("historySection")?.scrollIntoView({ behavior: "smooth", block: "start" });
-      }
-    });
+    more.addEventListener("click", () => toggleHistoryRows(list));
     list.insertAdjacentElement("afterend", more);
   }
+}
+
+// "View more" / "Show less": the list grows or shrinks smoothly and the older
+// audits fade in one after another.
+let historyAnimating = false;
+
+function toggleHistoryRows(list) {
+  if (historyAnimating) return;
+  const reduce = prefersReducedMotion() || typeof list.animate !== "function";
+  const fromHeight = list.getBoundingClientRect().height;
+
+  if (!historyShowAll) {
+    historyShowAll = true;
+    renderHistory(lastHistoryData);
+    if (reduce) return;
+    const toHeight = list.getBoundingClientRect().height;
+    historyAnimating = true;
+    list.style.overflow = "hidden";
+    const grow = list.animate(
+      [{ height: `${fromHeight}px` }, { height: `${toHeight}px` }],
+      { duration: 380, easing: GROUP_EASING }
+    );
+    const rows = [...list.querySelectorAll(".history-row:not(.history-row-head)")].slice(HISTORY_INITIAL_COUNT);
+    rows.forEach((row, i) => {
+      row.animate(
+        [{ opacity: 0, transform: "translateY(-6px)" }, { opacity: 1, transform: "none" }],
+        { duration: 260, delay: Math.min(i, 10) * 45, easing: "ease-out", fill: "backwards" }
+      );
+    });
+    grow.onfinish = grow.oncancel = () => {
+      list.style.overflow = "";
+      historyAnimating = false;
+    };
+    return;
+  }
+
+  const section = document.getElementById("historySection");
+  const finish = () => {
+    historyShowAll = false;
+    renderHistory(lastHistoryData);
+    historyAnimating = false;
+    list.style.overflow = "";
+    if (section && section.getBoundingClientRect().top < 0) {
+      section.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  };
+  if (reduce) {
+    finish();
+    return;
+  }
+  historyAnimating = true;
+  list.scrollTo({ top: 0, behavior: "smooth" });
+  const rows = [...list.querySelectorAll(".history-row:not(.history-row-head)")];
+  const keep = rows.slice(0, HISTORY_INITIAL_COUNT);
+  const head = list.querySelector(".history-row-head");
+  const toHeight = [head, ...keep].reduce((sum, row) => sum + (row ? row.getBoundingClientRect().height : 0), 0)
+    + (parseFloat(getComputedStyle(list).borderTopWidth) || 0) + (parseFloat(getComputedStyle(list).borderBottomWidth) || 0);
+  rows.slice(HISTORY_INITIAL_COUNT).forEach(row => {
+    row.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, easing: "ease-in", fill: "forwards" });
+  });
+  list.style.overflow = "hidden";
+  const shrink = list.animate(
+    [{ height: `${fromHeight}px` }, { height: `${Math.min(fromHeight, toHeight)}px` }],
+    { duration: 360, easing: GROUP_EASING, fill: "forwards" }
+  );
+  shrink.onfinish = () => {
+    finish();
+    shrink.cancel();
+  };
+  shrink.oncancel = () => {
+    if (historyAnimating) finish();
+  };
 }
 
 function renderLastAuditCard(runs) {

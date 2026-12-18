@@ -4455,3 +4455,12 @@ html:not(.auth-pending) .app-shell > :nth-child(6) { animation-delay: 240ms; }
 #resultsSection {
   scroll-margin-top: 110px;
 }
+
+/* Section closing: point the arrow closed straight away while it slides shut */
+.event-group.is-closing > summary .event-group-chevron {
+  transform: rotate(-45deg);
+}
+
+.event-group-chevron {
+  transition: transform 260ms cubic-bezier(0.4, 0, 0.2, 1);
+}
