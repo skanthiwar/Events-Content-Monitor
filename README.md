@@ -53,20 +53,29 @@ website.
   own **Featured Events** tab.
 - Marks each event **Expired** or **Upcoming** and lists findings: unreadable
   dates, broken or blocked registration links, missing links.
+- Flags events **ending soon**: an upcoming event whose end time is **within
+  7 days of the audit** gets a plum **"Ends in N days"** badge (or "Ends within
+  a day"). It still counts as **Upcoming**; it is an early warning so the team can
+  plan replacements before the card expires. It is worked out from the audit
+  time, so an old report reads the same when it is reopened. The count is per
+  event card, like the totals (an event listed under several states counts once
+  per card).
 - Takes a **screenshot of each expired card** as evidence (kept for 30 days).
 - Results dashboard with totals (events, expired, upcoming, **new cards found**),
-  quick filters (**All / Expired / Upcoming / New cards**), search and an event
+  quick filters (**All / Expired / Upcoming / New cards / Ending soon**), search and an event
   details window. Click **New Cards Found** (or the **New cards** filter) to see
   only the new cards and **where they are on the page**. New cards are shown in
   amber and get a gold **New card** badge. Broken registration links show as an alert above the list
-  (only when there are any), with the reason for each.
+  (only when there are any), with the reason for each. Under **Upcoming Events**,
+  a plum line shows how many end within 7 days (click it to list them), or
+  "None ending in the next 7 days".
 - **Audited Events are grouped by page section**, in the same order as the
   website (Featured Events, Webinar, Seminar, Continuing Education, Conference,
   Veterinary, Events By Location). Sections start **folded**, so the page stays
   short, and opening one section closes the one that was open. Events By
   Location opens into one folded group per state. Each section
-  header shows its number of events and a **new**, **expired** or **broken link**
-  marker when it has one. **Expand all / Collapse all** buttons are above the
+  header shows its number of events and a **new**, **ending soon**, **expired** or
+  **broken link** marker when it has one. **Expand all / Collapse all** buttons are above the
   list. With a filter or search active, only the matching sections are shown,
   already open. A **Back to top** button appears while scrolling the results.
 - **Smooth movement:** sections slide open and closed (about 0.3 s). When opening
@@ -77,17 +86,20 @@ website.
 - Export to **Excel (Summary + split tabs by page section)**, **Excel (single
   sheet)** or **CSV**. The file is built on the server, so the download is the
   same as the file attached to the scheduled email. Excel uses the brand colours:
-  - **Summary** tab: audit details, five result tiles (Events, Expired,
-    Upcoming, New cards, Broken links), then **New Cards Found** (title, date,
-    **page location**, venue, link), **Expired Events** (with screenshot link),
-    **Broken Registration Links** (with the reason) and **Events by Page
-    Section** (events, expired, new cards and broken links per tab).
+  - **Summary** tab: audit details, six result tiles (Events, Expired,
+    Upcoming, Ending soon, New cards, Broken links), then **New Cards Found**
+    (title, date, **page location**, venue, link), **Events Ending Soon** (title,
+    date, days left, page location, link), **Expired Events** (with screenshot
+    link), **Broken Registration Links** (with the reason) and **Events by Page
+    Section** (events, expired, new cards, broken links and ending soon per tab).
   - Event tabs (All Events + one per page section) and the CSV have 12 columns:
     Status, **New Card**, Event Title, Date & Time, **Page Location**, Venue,
     CE Credits, Registration Link (Working / Broken + reason / Not checked + why),
     Registration URL, Description, Audit Note, Expired Card Screenshot.
-  - Each event tab has a totals line and a colour key: expired rows red, new
-    cards amber, links the website did not let us check grey. Links are
+    For events ending soon the Audit Note reads "Ending soon: ends in N days".
+  - Each event tab has a totals line (with "N upcoming (N ending soon)") and a
+    colour key: expired rows red, new cards amber, ending soon plum (Status and
+    Audit Note cells), links the website did not let us check grey. Links are
     clickable, the header row is frozen with filter arrows, and tabs print
     landscape.
 
@@ -120,7 +132,8 @@ website.
 - **Recent Audits** lists them with totals and the number of **new cards**;
   **View** opens any past report in the dashboard. The **Latest audit** card
   shows the most recent one at a glance, including the new cards and where they
-  are on the page.
+  are on the page, and an **N ending soon** chip when events end within 7 days
+  (audits saved before this feature have no chip).
 - **How new cards are found:** behind the scenes each audit is matched against
   the previous audit of the same page (by title, date, venue and page location),
   and any card that was not there before is marked **New card**. Only new cards
@@ -134,12 +147,16 @@ website.
   so one failed page load can never make the next audit report every card as new.
 
 ### Report email
-- Summary in the email body: totals (Total, Expired, Upcoming, **New cards**),
-  broken registration links, **New Cards Found** with each card's page
-  location, broken links (with reasons), expired listings, the actions needed,
+- Summary in the email body: totals (Total, Expired, Upcoming, **New cards**;
+  the Upcoming tile also shows "N ending soon" when there are any), broken
+  registration links, **New Cards Found** with each card's page location,
+  **Events Ending Soon** (with "Ends in N days" and page location), broken links (with reasons), expired listings, the actions needed,
   and an **Open Full Report in the App** button that opens that exact audit.
 - The subject shows the result and, when there are any, the number of new
-  cards, e.g. `Event Audit Summary: All Clear (464 Scanned) · 3 New Cards · Dec 18, 2026`.
+  cards and events ending soon, e.g.
+  `Event Audit Summary: All Clear (464 Scanned) · 3 New Cards · 5 Ending Soon · Jan 15, 2027`.
+  "To Review" then includes "Plan replacements for the N event(s) ending in the
+  next 7 days".
 - The Excel/CSV report is attached (same file as **Export Report** in the app).
 - The subject, the email stats, the attachment's Summary tab and the dashboard
   all come from the same saved audit, so their numbers always match.
@@ -149,6 +166,19 @@ website.
   7 days; **Sign out** is in the header. After 10 wrong attempts from one address,
   sign-in is blocked for 15 minutes.
 - With `ALLOWED_EMAIL_DOMAINS` set, reports can only be sent to those domains.
+
+### Festive theme (this season only)
+- From **15 to 30 December 2026** the dashboard header and the sign-in page's left
+  panel show a **Christmas** look (pine green, gold line, light snow,
+  "Season's Greetings"). From **31 December to 6 January 2027** they show a
+  **New Year** look (midnight navy, gold sparkles, "Happy New Year 2027").
+- It switches by each visitor's own date, with nothing to deploy. From
+  **7 January 2027** the normal look is back for good (`FESTIVE_LAST_DAY` in
+  `public/festive.js`; move it forward to use the theme again).
+- Only the look changes: audits, status colours, emails and Excel files are not
+  affected. The **×** on the greeting chip turns it off (remembered per season),
+  devices set to "reduce motion" get no snow or sparkles, and
+  `?festive=christmas` / `?festive=newyear` / `?festive=off` previews a look.
 
 ### Date handling
 - Understands the formats used on the site, including time ranges with time zones
@@ -239,6 +269,7 @@ event-audit-tool/
 │   └── index.html               # Dashboard UI, sent by the server only after sign-in
 ├── public/
 │   ├── login.html / login.css   # Sign-in page (no branding)
+│   ├── festive.js / festive.css # Christmas / New Year look (ends after 6 Jan 2027)
 │   ├── styles.css
 │   ├── app.js                   # Frontend logic (audit, results, exports, schedule UI)
 │   └── robots.txt               # Asks search engines not to index the tool
