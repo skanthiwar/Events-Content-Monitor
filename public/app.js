@@ -434,7 +434,14 @@ function setScanningUiState(isScanning) {
     <span class="scan-live-spinner" aria-hidden="true"></span>
     <div class="scan-live-text">
       <span class="scan-live-title">Auditing Events Page…</span>
-      <span class="scan-live-sub">Expanding tabs and accordions to collect all event cards.</span>
+      <ol class="scan-steps">
+        ${SCAN_STEPS.map((step, i) => `
+          <li class="scan-step" data-step="${i}">
+            <span class="scan-step-mark" aria-hidden="true"></span>
+            <span class="scan-step-label">${step.label}</span>
+          </li>
+        `).join("")}
+      </ol>
     </div>
   `;
 
@@ -444,12 +451,33 @@ function setScanningUiState(isScanning) {
     scanPanel.appendChild(statusBox);
   }
 
-  scanStageTimer = setTimeout(() => {
-    const subEl = statusBox.querySelector(".scan-live-sub");
-    if (subEl) {
-      subEl.textContent = "Checking dates, validating registration links, and capturing expired card screenshots.";
-    }
-  }, 4500);
+  setScanStep(statusBox, 0);
+}
+
+// The server does not report progress while it scans, so the steps move
+// on after typical times. The last step stays active until the audit ends.
+const SCAN_STEPS = [
+  { label: "Opening page", after: 0 },
+  { label: "Reading cards", after: 8000 },
+  { label: "Checking links", after: 22000 },
+  { label: "Comparing", after: 45000 }
+];
+
+function setScanStep(statusBox, index) {
+  if (!statusBox.isConnected) return;
+  statusBox.querySelectorAll(".scan-step").forEach((el, i) => {
+    el.classList.toggle("is-done", i < index);
+    el.classList.toggle("is-active", i === index);
+    if (i === index) el.setAttribute("aria-current", "step");
+    else el.removeAttribute("aria-current");
+  });
+  const next = SCAN_STEPS[index + 1];
+  if (next) {
+    scanStageTimer = setTimeout(
+      () => setScanStep(statusBox, index + 1),
+      next.after - SCAN_STEPS[index].after
+    );
+  }
 }
 
 // Counts a number up from 0. If the number is not on screen yet (for
@@ -2847,7 +2875,7 @@ function buildEventCard({ event, index }, displayIdx) {
 
     return `
       <article
-        class="event-card ${status}${animateCards ? " is-entering" : ""}"
+        class="event-card ${status}${animateCards ? " is-entering" : ""}${animateCards && isNewCard(event) ? " is-arriving" : ""}"
         style="${animateCards ? `animation-delay: ${delayMs}ms;` : ""}"
       >
         <div class="card-top">
@@ -3059,6 +3087,8 @@ function getDownloadName(response, fallback) {
   return match ? match[1] : fallback;
 }
 
+let exportDoneTimer = null;
+
 async function exportResults() {
   if (!latestResults.length) {
     if (scanMessage) {
@@ -3076,10 +3106,13 @@ async function exportResults() {
   const runId = currentAuditData?.runId;
   const originalLabel = exportButton ? exportButton.innerHTML : "";
 
+  let exportSucceeded = false;
+  clearTimeout(exportDoneTimer);
   if (exportButton) {
     exportButton.disabled = true;
+    exportButton.classList.remove("is-done");
     exportButton.classList.add("is-exporting");
-    exportButton.textContent = "Preparing…";
+    exportButton.innerHTML = `<span class="export-spinner" aria-hidden="true"></span>Preparing…`;
   }
 
   try {
@@ -3110,6 +3143,7 @@ async function exportResults() {
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast(`Report downloaded: ${link.download}`);
+    exportSucceeded = true;
   } catch (error) {
     if (scanMessage) {
       scanMessage.textContent = error.message || "Unable to export the audit results.";
@@ -3118,9 +3152,20 @@ async function exportResults() {
     showToast(error.message || "Unable to export the audit results.", { type: "error", sticky: true });
   } finally {
     if (exportButton) {
-      exportButton.disabled = false;
       exportButton.classList.remove("is-exporting");
-      exportButton.innerHTML = originalLabel;
+      if (exportSucceeded) {
+        // Show a tick for a moment, then go back to the normal label.
+        exportButton.classList.add("is-done");
+        exportButton.innerHTML = `<span class="export-tick" aria-hidden="true">✓</span>Downloaded`;
+        exportDoneTimer = setTimeout(() => {
+          exportButton.classList.remove("is-done");
+          exportButton.innerHTML = originalLabel;
+          exportButton.disabled = false;
+        }, 1800);
+      } else {
+        exportButton.disabled = false;
+        exportButton.innerHTML = originalLabel;
+      }
     }
   }
 }
@@ -3331,13 +3376,62 @@ function showAuditResults(data, { scroll = false, animate = true } = {}) {
 }
 
 async function openAuditRun(runId, options = { scroll: true }) {
-  const response = await fetch(`/api/history/${encodeURIComponent(runId)}`, { cache: "no-store" });
-  const data = await readJsonResponse(response);
-  if (!response.ok) {
-    throw new Error(data.error || "This audit could not be loaded.");
+  const showingResults = Boolean(resultsSection && !resultsSection.hidden && eventList);
+  if (showingResults) {
+    eventList.classList.remove("is-grouped");
+    eventList.setAttribute("aria-busy", "true");
+    eventList.innerHTML = skeletonCardsHtml(3);
   }
-  showAuditResults(data, options);
-  return data;
+  try {
+    const response = await fetch(`/api/history/${encodeURIComponent(runId)}`, { cache: "no-store" });
+    const data = await readJsonResponse(response);
+    if (!response.ok) {
+      throw new Error(data.error || "This audit could not be loaded.");
+    }
+    eventList?.removeAttribute("aria-busy");
+    showAuditResults(data, options);
+    return data;
+  } catch (error) {
+    if (showingResults) {
+      eventList.removeAttribute("aria-busy");
+      renderEvents(false); // put back the audit that was showing
+    }
+    throw error;
+  }
+}
+
+/* Loading placeholders: grey shapes with a soft shimmer, shown while
+   the first data arrives so the page does not sit blank. */
+
+function skeletonLines(widths) {
+  return widths.map(w => `<span class="skeleton-line" style="width:${w}%"></span>`).join("");
+}
+
+function skeletonCardsHtml(count) {
+  return `<div class="skeleton-cards" aria-hidden="true">${Array.from({ length: count }, () => `
+    <div class="skeleton-card">
+      ${skeletonLines([55, 90, 75])}
+      <div class="skeleton-row">${skeletonLines([28, 28, 28])}</div>
+    </div>`).join("")}</div>
+    <span class="visually-hidden">Loading the audit…</span>`;
+}
+
+function showLoadingPlaceholders() {
+  const card = document.getElementById("lastAuditCard");
+  if (card && card.hidden) {
+    card.hidden = false;
+    card.classList.add("is-skeleton");
+    card.setAttribute("aria-busy", "true");
+    card.innerHTML = `<div aria-hidden="true">${skeletonLines([35, 70])}<div class="skeleton-row">${skeletonLines([22, 22, 22, 22])}</div></div>`;
+  }
+
+  const section = document.getElementById("historySection");
+  const list = document.getElementById("historyList");
+  if (section && list && !list.childElementCount) {
+    section.hidden = false;
+    list.innerHTML = `<div class="skeleton-history" aria-hidden="true">${Array.from({ length: 4 }, () => `
+      <div class="skeleton-history-row">${skeletonLines([18, 10, 8, 8, 30, 8])}</div>`).join("")}</div>`;
+  }
 }
 
 /* Short date helper + page-check warning */
@@ -3533,6 +3627,8 @@ function toggleHistoryRows(list) {
 function renderLastAuditCard(runs) {
   const card = document.getElementById("lastAuditCard");
   if (!card) return;
+  card.classList.remove("is-skeleton");
+  card.removeAttribute("aria-busy");
 
   const last = Array.isArray(runs) ? runs[0] : null;
   if (!last) {
@@ -3590,6 +3686,8 @@ async function loadHistory() {
     renderHistory(data);
     renderLastAuditCard(auditHistoryRuns);
   } catch (error) {
+    const lastCard = document.getElementById("lastAuditCard");
+    if (lastCard?.classList.contains("is-skeleton")) renderLastAuditCard([]);
     const list = document.getElementById("historyList");
     const section = document.getElementById("historySection");
     if (list && section && !section.hidden) {
@@ -4393,6 +4491,7 @@ async function startApp() {
 
   updateScheduleFields();
   loadSchedule();
+  showLoadingPlaceholders();
   await loadHistory();
   openRunFromUrl();
   setInterval(pollLatestScheduledScan, 5000);
