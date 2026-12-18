@@ -46,7 +46,10 @@ website.
 - Enter the Events page URL and click **Run Event Audit** (about 45–60 seconds).
 - Reads every event card: title, date/time, credits, venue, description,
   registration link, image and its location on the page
-  (e.g. `EVENTS BY LOCATION / California`).
+  (e.g. `EVENTS BY LOCATION / California`, `WEBINAR`). The few cards at the top of
+  the page, outside any tab or accordion, get the title of the section above them
+  (`Upcoming Events`), so no card has a blank location. In the split Excel they
+  have their own **Upcoming Events** tab.
 - Marks each event **Expired** or **Upcoming** and lists findings: unreadable
   dates, broken or blocked registration links, missing links.
 - Takes a **screenshot of each expired card** as evidence (kept for 30 days).
@@ -143,7 +146,11 @@ Supabase pg_cron (every minute) ──pg_net──► /api/cron/scheduled-scan
    the page **once more in a fresh tab**. If there are still none, the audit stops
    with a clear error (and logs the page title, reloads and cards seen) rather
    than reporting 0 events.
-2. **Extract** all `.event-card` elements and their tab / section labels.
+2. **Extract** all `.event-card` elements and their tab / section labels. A card
+   outside any tab or accordion uses the title of the section just above its grid
+   (on this page, `Upcoming Events`). Audits saved before this change had a blank
+   location for those cards; change detection treats them as the same cards, so
+   they are not reported as new or removed.
 3. **Classify** each event by its end time.
 4. **Check registration links**, once per unique URL (the page reuses about 30
    links across about 519 cards), with a GET retry when a site rejects HEAD
