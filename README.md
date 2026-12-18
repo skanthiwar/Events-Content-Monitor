@@ -69,6 +69,11 @@ website.
   marker when it has one. **Expand all / Collapse all** buttons are above the
   list. With a filter or search active, only the matching sections are shown,
   already open. A **Back to top** button appears while scrolling the results.
+- **Smooth movement:** sections slide open and closed (about 0.3 s). When opening
+  one section closes another above it, the section you clicked stays where you
+  clicked it instead of the page jumping. In Recent Audits, **View more** and
+  **Show less** grow and shrink the list smoothly, with the older audits fading
+  in. Devices set to "reduce motion" skip the animations.
 - Export to **Excel (Summary + split tabs by page section)**, **Excel (single
   sheet)** or **CSV**. The file is built on the server, so the download is the
   same as the file attached to the scheduled email. Excel uses the brand colours:
@@ -97,7 +102,12 @@ website.
   - **Audit Done · Report Sent** or **Scheduled Audit Failed** (with the reason).
   - A warning if the scheduler trigger has stopped calling the app.
 - **Run Event Audit is locked** while a scheduled audit is running.
-- Each scheduled time runs **only once**, even if the trigger fires more than once.
+- Each scheduled time runs **only once**, even if the trigger fires more than
+  once, and even if a local server connected to the live database
+  (`USE_LIVE_DB=true`) is running at the same time: whichever starts first
+  claims the time and the other skips it, so recipients never get the report twice.
+- **Save the real schedule on the live site only.** A local server keeps its own
+  test schedule (see [Run locally](#run-locally)).
 - If the audit **cannot read the Events page** (no event cards even after a
   retry), the recipients get a short **"Scheduled Audit Not Completed"** email
   with the reason and the next audit time, instead of a report with empty (0)
@@ -193,7 +203,9 @@ request, so an in-process timer cannot work there. A Supabase `pg_cron` job call
    `waitUntil` from `@vercel/functions` (up to the 300 s function limit),
 5. records the result and emails the report.
 
-Locally, `node-cron` runs the schedule inside the server process.
+Locally, `node-cron` runs the schedule inside the server process. It claims the
+scheduled time the same way before running, so with `USE_LIVE_DB=true` a local
+server and Vercel can never both run (and email) the same scheduled time.
 
 ---
 
@@ -416,6 +428,9 @@ health and the cron trigger requires a signed-in session.
 | Report email not received | Check Spam/Promotions. Vercel logs show `Email report sent successfully to …` when the SMTP server accepted it. |
 | "bot protection did not let the scanner through" | The site served only its challenge page. Retry; if it persists, ask the web team to allow the scanner. |
 | "The Events page did not show any event cards (tried twice)" or a "Scheduled Audit Not Completed" email | The page was slow or only partly loaded, usually a temporary website issue. Run a manual audit a few minutes later. Vercel logs show a `No event cards found: {...}` line with what the scanner saw. |
+| The scheduled report arrives twice | A local server was running old code with the live database. Pull the latest code and restart it: a local server now uses its own test data unless `USE_LIVE_DB=true`, and never sends a second report for the same time. |
+| Live schedule changed or disappeared after local testing | It was saved or disabled from a local server that used the live database. Save the real schedule again on the live site. |
+| Local Recent Audits doesn't show the live audits | Expected: a local server keeps its own history. Open the live site to see live audits, or set `USE_LIVE_DB=true`. |
 | Old behaviour after a deploy | Use the main domain `ecm-audit-tool.vercel.app` (not a `…-<hash>-…vercel.app` deployment URL) and press Ctrl+F5. |
 | Chrome shows "Dangerous site" | You opened the old address `events-content-monitor.vercel.app`. Use **https://ecm-audit-tool.vercel.app/** instead. |
 | Email "View report" link opens the old address | `APP_URL` in Vercel is missing or wrong. Set it to `https://ecm-audit-tool.vercel.app` and redeploy. |
