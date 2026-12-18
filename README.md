@@ -47,9 +47,10 @@ website.
 - Reads every event card: title, date/time, credits, venue, description,
   registration link, image and its location on the page
   (e.g. `EVENTS BY LOCATION / California`, `WEBINAR`). The few cards at the top of
-  the page, outside any tab or accordion, get the title of the section above them
-  (`Upcoming Events`), so no card has a blank location. In the split Excel they
-  have their own **Upcoming Events** tab.
+  the page (under the "Upcoming Events" title), outside any tab or accordion,
+  get the location **Featured Events**, so no card has a blank location and the
+  name doesn't clash with the Upcoming status. In the split Excel they have their
+  own **Featured Events** tab.
 - Marks each event **Expired** or **Upcoming** and lists findings: unreadable
   dates, broken or blocked registration links, missing links.
 - Takes a **screenshot of each expired card** as evidence (kept for 30 days).
@@ -60,7 +61,7 @@ website.
   amber and get a gold **New card** badge. Broken registration links show as an alert above the list
   (only when there are any), with the reason for each.
 - **Audited Events are grouped by page section**, in the same order as the
-  website (Upcoming Events, Webinar, Seminar, Continuing Education, Conference,
+  website (Featured Events, Webinar, Seminar, Continuing Education, Conference,
   Veterinary, Events By Location). Sections start **folded**, so the page stays
   short, and opening one section closes the one that was open. Events By
   Location opens into one folded group per state. Each section
@@ -169,10 +170,10 @@ Supabase pg_cron (every minute) ──pg_net──► /api/cron/scheduled-scan
    with a clear error (and logs the page title, reloads and cards seen) rather
    than reporting 0 events.
 2. **Extract** all `.event-card` elements and their tab / section labels. A card
-   outside any tab or accordion uses the title of the section just above its grid
-   (on this page, `Upcoming Events`). Audits saved before this change had a blank
-   location for those cards; new-card matching treats them as the same cards, so
-   they are not reported as new.
+   outside any tab or accordion gets the location `Featured Events`. Older audits
+   saved those cards with a blank location or `Upcoming Events`; all three names
+   are treated as the same place, both when finding new cards and when showing or
+   exporting old audits, so the same cards are never reported as new.
 3. **Classify** each event by its end time.
 4. **Check registration links**, once per unique URL (the page reuses about 30
    links across about 519 cards), with a GET retry when a site rejects HEAD

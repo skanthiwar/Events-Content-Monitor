@@ -199,16 +199,25 @@ function formatScheduleSummary(schedule) {
   return `Audit is scheduled daily at ${timeFormatted} (${tz}).`;
 }
 
+// Top-of-page cards (under the "Upcoming Events" title) are shown as
+// "Featured Events"; older audits saved them blank or as "Upcoming Events".
+const FEATURED_LOCATION = "Featured Events";
+
+function normalizeDisplayLocation(location) {
+  const value = cleanDisplay(location);
+  return !value || /^(upcoming|featured) events$/i.test(value) ? FEATURED_LOCATION : value;
+}
+
 function getActualPageLocation(event) {
   const explicit = cleanDisplay(event.pageLocation || event.location);
-  if (explicit) return explicit;
+  if (explicit) return normalizeDisplayLocation(explicit);
 
   const parts = [
     cleanDisplay(event.tab),
     cleanDisplay(event.accordion)
   ].filter(Boolean);
 
-  return [...new Set(parts)].join(" / ");
+  return normalizeDisplayLocation([...new Set(parts)].join(" / "));
 }
 
 function getChangeTags(event) {
@@ -2417,10 +2426,10 @@ function titleCaseIfUpper(text) {
 
 function splitPageLocation(event) {
   const location = getActualPageLocation(event);
-  if (!location) return { section: "Other events", sub: "" };
+  if (!location) return { section: FEATURED_LOCATION, sub: "" };
   const parts = location.split(" / ").map(part => part.trim()).filter(Boolean);
   return {
-    section: titleCaseIfUpper(parts[0]) || "Other events",
+    section: titleCaseIfUpper(parts[0]) || FEATURED_LOCATION,
     sub: parts.slice(1).join(" / ")
   };
 }
@@ -3234,7 +3243,7 @@ function renderLastAuditCard(runs) {
             ${shownNew.map(item => `
               <li>
                 <strong>${escapeHtml(cleanDisplay(item.title) || "Untitled event")}</strong>
-                <span>${escapeHtml(cleanDisplay(item.pageLocation) || "Location not listed")}</span>
+                <span>${escapeHtml(normalizeDisplayLocation(item.pageLocation))}</span>
               </li>
             `).join("")}
           </ul>

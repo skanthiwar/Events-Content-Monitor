@@ -1324,21 +1324,11 @@ async function extractCards(page, pageUrl) {
 
       let pageLocation = locationSegments.join(" / ");
 
-      // Cards outside any tab or accordion (the few at the top of the page)
-      // take the title of the section just above their grid, e.g.
-      // "Upcoming Events", so their location is not left blank.
+      // Cards outside any tab or accordion (the few at the top of the page,
+      // under the "Upcoming Events" title) are named "Featured Events", so
+      // their location is never blank and never clashes with the Upcoming status.
       if (!pageLocation) {
-        const grid = card.closest(".events-grid");
-        let previous = grid?.previousElementSibling || null;
-        for (let k = 0; previous && k < 3 && !previous.matches(".events-section"); k++) {
-          previous = previous.previousElementSibling;
-        }
-        const sectionTitle = previous?.matches(".events-section")
-          ? clean(previous.querySelector(".events-section-title") || previous)
-          : "";
-        if (sectionTitle && sectionTitle.length <= 60) {
-          pageLocation = sectionTitle;
-        }
+        pageLocation = "Featured Events";
       }
 
       return {
@@ -2762,6 +2752,7 @@ async function createStyledExcelBuffer(results, requestedFormat, options = {}) {
 
 /* Builds the report file (Excel or CSV) for a set of audit results */
 async function buildReportFile(results, requestedFormat, options = {}) {
+  results = withNormalizedLocations(results);
   const format = normalizeReportFormat(requestedFormat);
   const isCsv = format === "csv";
   let stamp = DateTime.fromISO(String(results.scannedAt || ""));
@@ -3461,8 +3452,31 @@ function isHistoryAvailable() {
 
 // Identifies "the same event" across audits. The card index is left out on
 // purpose: it shifts whenever an event is added or removed above it.
+// Top-of-page cards have been saved with no location, with "Upcoming Events"
+// and now with "Featured Events". They are the same place on the page.
+const FEATURED_LOCATION = "Featured Events";
+const FEATURED_LOCATION_ALIASES = new Set(["", "upcoming events", "featured events"]);
+
+function normalizePageLocation(location) {
+  const value = String(location || "").trim();
+  return FEATURED_LOCATION_ALIASES.has(value.toLowerCase().replace(/\s+/g, " ")) ? FEATURED_LOCATION : value;
+}
+
+// Gives old saved audits the same "Featured Events" name, for the
+// dashboard, exports and emails.
+function withNormalizedLocations(results) {
+  if (!results || !Array.isArray(results.events)) return results;
+  return {
+    ...results,
+    events: results.events.map(event => {
+      const pageLocation = normalizePageLocation(event.pageLocation || event.location);
+      return { ...event, pageLocation, location: pageLocation };
+    })
+  };
+}
+
 function getChangeKey(event) {
-  return [event.title, event.date, event.venue, event.pageLocation]
+  return [event.title, event.date, event.venue, normalizePageLocation(event.pageLocation)]
     .map(part => String(part || "").trim().toLowerCase().replace(/\s+/g, " "))
     .join("|");
 }
@@ -3512,14 +3526,7 @@ function computeAuditChanges(previous, results) {
   const currentKeys = new Set();
 
   for (const event of events) {
-    let key = getChangeKey(event);
-    // Top-of-page cards used to have no page location; now they carry the
-    // section title. Match them with their old blank-location entry so they
-    // are not reported as new + removed once.
-    if (!previousByKey.has(key) && event.pageLocation && !event.tab && !event.category && !event.accordion) {
-      const legacyKey = getChangeKey({ ...event, pageLocation: "" });
-      if (previousByKey.has(legacyKey)) key = legacyKey;
-    }
+    const key = getChangeKey(event);
     currentKeys.add(key);
     const before = previousByKey.get(key);
 
@@ -3669,7 +3676,7 @@ function toHistorySummary(row, changes, newItems) {
           newCards: newCards.map(item => ({
             title: item.title || "Untitled event",
             date: item.date || "",
-            pageLocation: item.pageLocation || ""
+            pageLocation: normalizePageLocation(item.pageLocation)
           }))
         }
       : null
@@ -3708,12 +3715,12 @@ async function getAuditRun(id) {
     await initSupabaseSchema();
     const res = await dbQuery(`SELECT id, kind, results FROM audit_runs WHERE id = $1`, [id]);
     const row = res.rows[0];
-    return row ? { ...row.results, runId: Number(row.id), kind: row.kind } : null;
+    return row ? withNormalizedLocations({ ...row.results, runId: Number(row.id), kind: row.kind }) : null;
   }
 
   if (db) {
     const row = db.prepare(`SELECT id, kind, results FROM audit_runs WHERE id = ?`).get(id);
-    return row ? { ...JSON.parse(row.results), runId: row.id, kind: row.kind } : null;
+    return row ? withNormalizedLocations({ ...JSON.parse(row.results), runId: row.id, kind: row.kind }) : null;
   }
 
   return null;
@@ -4294,7 +4301,7 @@ app.post("/api/export", async (req, res) => {
 // Full results of the latest scheduled audit (for "View Report").
 app.get("/api/schedule/latest/results", async (req, res) => {
   try {
-    const results = await loadScheduledResults();
+    const results = withNormalizedLocations(await loadScheduledResults());
     res.set("Cache-Control", "no-store");
     if (!results) {
       return res.status(404).json({
