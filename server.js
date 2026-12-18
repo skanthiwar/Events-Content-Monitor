@@ -1322,7 +1322,24 @@ async function extractCards(page, pageUrl) {
         accordionName
       ].filter((part, i, arr) => part && arr.indexOf(part) === i);
 
-      const pageLocation = locationSegments.join(" / ");
+      let pageLocation = locationSegments.join(" / ");
+
+      // Cards outside any tab or accordion (the few at the top of the page)
+      // take the title of the section just above their grid, e.g.
+      // "Upcoming Events", so their location is not left blank.
+      if (!pageLocation) {
+        const grid = card.closest(".events-grid");
+        let previous = grid?.previousElementSibling || null;
+        for (let k = 0; previous && k < 3 && !previous.matches(".events-section"); k++) {
+          previous = previous.previousElementSibling;
+        }
+        const sectionTitle = previous?.matches(".events-section")
+          ? clean(previous.querySelector(".events-section-title") || previous)
+          : "";
+        if (sectionTitle && sectionTitle.length <= 60) {
+          pageLocation = sectionTitle;
+        }
+      }
 
       return {
         index: index + 1,
@@ -3491,7 +3508,14 @@ function computeAuditChanges(previous, results) {
   const currentKeys = new Set();
 
   for (const event of events) {
-    const key = getChangeKey(event);
+    let key = getChangeKey(event);
+    // Top-of-page cards used to have no page location; now they carry the
+    // section title. Match them with their old blank-location entry so they
+    // are not reported as new + removed once.
+    if (!previousByKey.has(key) && event.pageLocation && !event.tab && !event.category && !event.accordion) {
+      const legacyKey = getChangeKey({ ...event, pageLocation: "" });
+      if (previousByKey.has(legacyKey)) key = legacyKey;
+    }
     currentKeys.add(key);
     const before = previousByKey.get(key);
 
