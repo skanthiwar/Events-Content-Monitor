@@ -1552,11 +1552,17 @@ const CARD_STABLE_MS = 4000;
  * wrong moment returns 0 cards, so require the count to stay unchanged,
  * with no main-frame navigation, for CARD_STABLE_MS.
  */
-async function waitForStableCards(page, timeoutMs) {
+async function waitForStableCards(page, timeoutMs, stats = {}) {
   const end = Date.now() + timeoutMs;
   let lastNavigationAt = Date.now();
+  stats.navigations = stats.navigations || 0;
+  stats.maxCards = stats.maxCards || 0;
+  stats.countChanges = stats.countChanges || 0;
   const onNavigation = frame => {
-    if (frame === page.mainFrame()) lastNavigationAt = Date.now();
+    if (frame === page.mainFrame()) {
+      lastNavigationAt = Date.now();
+      stats.navigations += 1;
+    }
   };
 
   page.on("framenavigated", onNavigation);
@@ -1571,7 +1577,9 @@ async function waitForStableCards(page, timeoutMs) {
       if (count !== lastCount) {
         lastCount = count;
         countStableSince = Date.now();
+        stats.countChanges += 1;
       }
+      if (count > stats.maxCards) stats.maxCards = count;
 
       const settled =
         Date.now() - countStableSince >= CARD_STABLE_MS &&
@@ -1603,30 +1611,37 @@ async function scanPage(pageUrl) {
   let browser;
   let results;
   let interactionsUsed = false;
+  let loadAttempts = 1;
+  const loadStats = {};
 
   try {
     browser = await launchBrowser();
     markTiming("browserLaunchMs");
 
-    const context = await browser.newContext({
+    const contextOptions = {
       viewport: {
         width: 1280,
         height: 800
       },
       userAgent: BROWSER_USER_AGENT,
       locale: "en-US"
-    });
+    };
 
-    const page = await context.newPage();
-    page.setDefaultTimeout(15000);
-    page.setDefaultNavigationTimeout(PAGE_LOAD_TIMEOUT_MS);
+    const openPage = async (context, timeoutMs) => {
+      const newPage = await context.newPage();
+      newPage.setDefaultTimeout(15000);
+      newPage.setDefaultNavigationTimeout(timeoutMs);
+      await newPage.goto(pageUrl, {
+        waitUntil: "domcontentloaded",
+        timeout: timeoutMs
+      });
+      return newPage;
+    };
 
-    await page.goto(pageUrl, {
-      waitUntil: "domcontentloaded",
-      timeout: PAGE_LOAD_TIMEOUT_MS
-    });
+    let context = await browser.newContext(contextOptions);
+    let page = await openPage(context, PAGE_LOAD_TIMEOUT_MS);
 
-    let cardCount = await waitForStableCards(page, PAGE_LOAD_TIMEOUT_MS);
+    let cardCount = await waitForStableCards(page, PAGE_LOAD_TIMEOUT_MS, loadStats);
     markTiming("pageLoadMs");
 
     // All event cards are already in the DOM on the Standard Process page
@@ -1641,13 +1656,53 @@ async function scanPage(pageUrl) {
       markTiming("interactionsMs");
     }
 
+    // Still no cards: the page was slow or only partly loaded (seen once on
+    // a scheduled run: 0 cards after 76s, while a run 7 minutes earlier found
+    // 464). Load it once more in a fresh browser tab, if time allows.
+    if (cardCount === 0) {
+      const retryTimeoutMs = Math.min(PAGE_LOAD_TIMEOUT_MS, deadline - Date.now() - 60000);
+      if (retryTimeoutMs >= 30000) {
+        loadAttempts = 2;
+        console.warn(
+          `No event cards found on the first try; loading the page again (up to ${Math.round(retryTimeoutMs / 1000)}s).`
+        );
+        await context.close().catch(() => {});
+        context = await browser.newContext(contextOptions);
+        try {
+          page = await openPage(context, retryTimeoutMs);
+          cardCount = await waitForStableCards(page, retryTimeoutMs, loadStats);
+        } catch (error) {
+          console.warn("Second page load failed:", error.message);
+          cardCount = 0;
+        }
+        markTiming("retryPageLoadMs");
+      }
+    }
+
+    // Never report "0 events" as a real result: it would be saved, emailed
+    // and make the next audit report every card as new.
     if (cardCount === 0) {
       const html = await page.content().catch(() => "");
+      const pageTitle = await page.title().catch(() => "");
+      const bodyText = await page.evaluate(() => (document.body?.innerText || "").replace(/\s+/g, " ").slice(0, 300)).catch(() => "");
+      console.warn("No event cards found:", JSON.stringify({
+        attempts: loadAttempts,
+        url: page.url(),
+        title: pageTitle,
+        htmlLength: html.length,
+        ...loadStats,
+        bodyText
+      }));
       if (/slowAES|aes\.min\.js/i.test(html) || html.length < 5000) {
         throw new Error(
           "The website's bot protection did not let the scanner through (only the challenge page was received). Try again, or ask the web team to allow this scanner."
         );
       }
+      throw new Error(
+        `The Events page did not show any event cards${loadAttempts > 1 ? " (tried twice)" : ""}. ` +
+        "This is usually a temporary website issue (the page was slow or only partly loaded). " +
+        "No report was saved. Please try again in a few minutes."
+      );
     }
 
     const events = await extractCards(page, pageUrl);
@@ -1721,6 +1776,8 @@ async function scanPage(pageUrl) {
     cardsFound: results.length,
     uniqueRegistrationLinks: linkStats.uniqueLinks,
     tabAndAccordionClicks: interactionsUsed,
+    pageLoadAttempts: loadAttempts,
+    pageNavigations: loadStats.navigations,
     timings
   };
 
@@ -3118,6 +3175,117 @@ async function emailScheduledReport(settings, results) {
   return sentRecipients;
 }
 
+// Sent instead of the report when a scheduled audit could not read the
+// page (for example it loaded no event cards). Nothing is attached and no
+// numbers are shown, so nobody is told the events were removed.
+async function emailScheduledFailure(settings, errorMessage, startedAtIso) {
+  const transporter = getEmailTransporter();
+  const savedRecipients = Array.isArray(settings.emails) && settings.emails.length
+    ? settings.emails
+    : parseEmailList(settings.email).valid;
+  const { allowed: recipients } = splitByAllowedDomain(savedRecipients);
+  if (!recipients.length) return [];
+
+  const runDt = DateTime.fromISO(startedAtIso).setZone(settings.timezone);
+  const startedLabel = runDt.toFormat("MMMM d, yyyy 'at' h:mm a z");
+  const cadenceLabel = formatScheduleCadence(settings);
+  const appBaseUrl = getAppBaseUrl();
+  const nextRun = getNextRunIso(settings);
+  const nextLabel = nextRun
+    ? DateTime.fromISO(nextRun).setZone(settings.timezone).toFormat("MMMM d, yyyy 'at' h:mm a z")
+    : "";
+
+  const subject = `Event Audit: could not load the Events page, no report this time · ${runDt.toFormat("MMM d, yyyy")}`;
+
+  const textBody = [
+    "STANDARD PROCESS — EVENTS CONTENT MONITOR",
+    "Scheduled Event Audit: Not Completed",
+    "------------------------------------------------------------",
+    "",
+    "Hello Team,",
+    "",
+    "The scheduled event audit could not read the Events page, so no report was created and no numbers are shown.",
+    "This is usually a temporary website issue. The event listings themselves were not changed.",
+    "",
+    `• Monitored Page : ${settings.url}`,
+    `• Started On     : ${startedLabel}`,
+    `• Schedule       : ${cadenceLabel}`,
+    `• Reason         : ${errorMessage}`,
+    ...(nextLabel ? [`• Next Audit     : ${nextLabel}`] : []),
+    "",
+    "What to do: run a manual audit from the app in a few minutes to get the current report.",
+    ...(appBaseUrl ? ["", `Open the app: ${appBaseUrl}`] : []),
+    "",
+    "Best regards,",
+    "Events Content Monitor (Automated Audit System)"
+  ].join("\n");
+
+  const row = (label, value) => `
+            <tr>
+              <td style="padding: 6px 12px 6px 0; font-size: 13px; font-weight: 700; color: #59645D; white-space: nowrap; vertical-align: top;">${label}</td>
+              <td style="padding: 6px 0; font-size: 13.5px; color: #303B35;">${value}</td>
+            </tr>`;
+
+  const htmlBody = `
+    <div style="background-color: #F3F6F3; padding: 28px 14px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; color: #303B35;">
+      <div style="max-width: 640px; margin: 0 auto; background: #FFFFFF; border: 1px solid #D9E2DB; border-radius: 14px; overflow: hidden; box-shadow: 0 8px 24px rgba(20, 50, 35, 0.06);">
+        <div style="background: linear-gradient(120deg, #063B2B 0%, #00573D 100%); padding: 22px 26px; color: #FFFFFF;">
+          <div style="font-size: 11px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; color: #C4E6B6;">
+            Standard Process · Events Content Monitor
+          </div>
+          <h1 style="margin: 6px 0 4px; font-size: 22px; font-weight: 600; color: #FFFFFF; line-height: 1.25;">
+            Scheduled Audit Not Completed
+          </h1>
+          <div style="font-size: 13px; color: #E3EEE6;">
+            Started ${escapeHtmlEmail(startedLabel)}
+          </div>
+        </div>
+
+        <div style="padding: 24px 26px;">
+          <p style="margin: 0 0 12px; font-size: 14.5px; line-height: 1.6;">Hello Team,</p>
+          <div style="margin: 0 0 18px; padding: 14px 16px; background: #FBF5E9; border: 1px solid #E8D3AE; border-left: 4px solid #C2872B; border-radius: 10px; font-size: 14px; line-height: 1.6; color: #5A4520;">
+            <strong>The scheduled event audit could not read the Events page</strong>, so no report was created and no numbers are shown.
+            This is usually a temporary website issue. The event listings themselves were not changed.
+          </div>
+          <table role="presentation" style="border-collapse: collapse; margin: 0 0 18px;">
+            ${row("Monitored page", `<a href="${escapeHtmlEmail(settings.url)}" style="color: #00573D;">${escapeHtmlEmail(settings.url)}</a>`)}
+            ${row("Started on", escapeHtmlEmail(startedLabel))}
+            ${row("Schedule", escapeHtmlEmail(cadenceLabel))}
+            ${row("Reason", escapeHtmlEmail(errorMessage))}
+            ${nextLabel ? row("Next audit", escapeHtmlEmail(nextLabel)) : ""}
+          </table>
+          <p style="margin: 0 0 18px; font-size: 14px; line-height: 1.6; color: #46534B;">
+            <strong>What to do:</strong> run a manual audit from the app in a few minutes to get the current report.
+          </p>
+          ${appBaseUrl ? `<a href="${escapeHtmlEmail(appBaseUrl)}" style="display: inline-block; background: #00573D; color: #FFFFFF; text-decoration: none; font-weight: 600; font-size: 14px; padding: 10px 18px; border-radius: 8px;">Open the app</a>` : ""}
+        </div>
+
+        <div style="background: #F7F9F7; border-top: 1px solid #D9E2DB; padding: 14px 26px; font-size: 12px; color: #6B756E;">
+          This is an automated message from the <strong>Events Content Monitor</strong>. Replies to this message may not be monitored.
+        </div>
+      </div>
+    </div>
+  `;
+
+  const sentRecipients = [];
+  for (const recipient of recipients) {
+    try {
+      await transporter.sendMail({
+        from: process.env.EMAIL_FROM || process.env.SMTP_USER,
+        to: recipient,
+        subject,
+        text: textBody,
+        html: htmlBody
+      });
+      sentRecipients.push(recipient);
+      console.log(`Audit-not-completed email sent to ${recipient}`);
+    } catch (err) {
+      console.error(`Failed to send audit-not-completed email to ${recipient}:`, err.message);
+    }
+  }
+  return sentRecipients;
+}
+
 /* =========================================================
    SCHEDULED SCAN STATE HELPERS
    Locally: node-cron + memory/file.
@@ -3382,7 +3550,7 @@ async function loadPreviousAudit(pageUrl) {
           (SELECT COALESCE(jsonb_agg(jsonb_build_object(${fieldsSql})), '[]'::jsonb)
            FROM jsonb_array_elements(r.results->'events') AS e) AS events
         FROM audit_runs r
-        WHERE r.page_url = $1
+        WHERE r.page_url = $1 AND r.total > 0
         ORDER BY r.created_at DESC, r.id DESC
         LIMIT 1
       `,
@@ -3396,7 +3564,7 @@ async function loadPreviousAudit(pageUrl) {
 
   if (db) {
     const row = db.prepare(
-      `SELECT id, scanned_at, results FROM audit_runs WHERE page_url = ? ORDER BY id DESC LIMIT 1`
+      `SELECT id, scanned_at, results FROM audit_runs WHERE page_url = ? AND total > 0 ORDER BY id DESC LIMIT 1`
     ).get(pageUrl);
     if (!row) return null;
     const parsed = JSON.parse(row.results);
@@ -3604,8 +3772,11 @@ async function runScheduledScan(schedule = savedSchedule, meta = {}) {
   let resultsAvailable = false;
   let scanSummary = null;
 
+  let scanFinished = false;
+
   try {
     const results = await scanPage(schedule.url);
+    scanFinished = true;
     await recordAuditRun("scheduled", results);
     scanSummary = {
       total: results.total,
@@ -3649,11 +3820,23 @@ async function runScheduledScan(schedule = savedSchedule, meta = {}) {
       `Scheduled scan completed. ${results.total} cards scanned. Report sent to ${recipients.join(", ")}.`
     );
   } catch (error) {
+    // The page could not be read: tell the recipients instead of sending a
+    // report with wrong (empty) numbers, or nothing at all.
+    let failureRecipients = [];
+    if (!scanFinished) {
+      try {
+        failureRecipients = await emailScheduledFailure(schedule, error.message, startedAt);
+      } catch (mailError) {
+        console.error("Could not send the audit-not-completed email:", mailError.message);
+      }
+    }
+
     latestScheduledScan = {
       startedAt,
       completedAt: new Date().toISOString(),
       status: "failed",
       emailSent: false,
+      failureNoticeSentTo: failureRecipients,
       trigger: meta.trigger || "cron",
       scheduledFor: meta.occurrence || null,
       error: error.message,
