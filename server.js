@@ -2115,12 +2115,6 @@ const BRAND_COLORS = {
 
 /* ---------- Report content (Excel / CSV / email) ---------- */
 
-const CHANGE_TAG_TEXT = {
-  "new": "New card",
-  "newly-expired": "Newly expired",
-  "link-broken": "Link broke",
-  "link-fixed": "Link fixed"
-};
 
 const HTTP_STATUS_TEXT = {
   400: "The website rejected the request (400 Bad Request).",
@@ -2167,28 +2161,10 @@ function describeLinkProblem(event) {
   return finding || "The registration link could not be opened.";
 }
 
-function describeLinkCheck(event) {
-  if (event.registrationLinkValid === true) return "OK";
-  if (event.registrationLinkValid === false) return `Broken: ${describeLinkProblem(event)}`;
-  if (event.registrationLinkNote) return `Not checked: ${event.registrationLinkNote}`;
-  if (!String(event.registrationUrl || "").trim()) return "No registration link";
-  return "Not checked";
-}
 
-function describeEventChange(event, changes) {
-  if (!changes) return "";
-  if (changes.firstAudit) return "First audit";
-  const tags = Array.isArray(event.changeTags) ? event.changeTags : [];
-  return tags.length ? tags.map(tag => CHANGE_TAG_TEXT[tag] || tag).join(", ") : "No change";
-}
 
 function isNewEvent(event) {
   return Array.isArray(event?.changeTags) && event.changeTags.includes("new");
-}
-
-function countNewEvents(results) {
-  if (!results?.changes || results.changes.firstAudit) return null;
-  return (results.events || []).filter(isNewEvent).length;
 }
 
 function formatAuditTime(iso, timezone) {
@@ -2207,31 +2183,42 @@ function describeAuditRun(results) {
   return results.runId ? `${kind} #${results.runId}` : kind;
 }
 
+// Plain-language link check for the report ("Working", "Broken – …").
+function describeLinkCheckShort(event) {
+  if (event.registrationLinkValid === true) return "Working";
+  if (event.registrationLinkValid === false) return `Broken – ${describeLinkProblem(event)}`;
+  if (!String(event.registrationUrl || "").trim()) return "No link on the card";
+  if (event.registrationLinkNote) return `Not checked – ${event.registrationLinkNote}`;
+  return "Not checked";
+}
+
+function absoluteScreenshotUrl(event) {
+  if (!event.screenshotAvailable || !event.screenshotUrl) return "";
+  if (/^https?:\/\//i.test(event.screenshotUrl)) return event.screenshotUrl;
+  const base = getAppBaseUrl();
+  return base ? `${base}${event.screenshotUrl}` : event.screenshotUrl;
+}
+
+// Columns of every event list (Excel tabs and CSV), in reading order.
 const REPORT_COLUMNS = [
-  { header: "Status", width: 12, value: event => event.status === "expired" ? "expired" : "upcoming" },
-  { header: "Change Since Last Audit", width: 20, value: (event, changes) => describeEventChange(event, changes) },
-  { header: "Title", width: 38, value: event => event.title },
-  { header: "Date", width: 28, value: event => event.date },
-  { header: "Description", width: 48, value: event => event.description },
+  { header: "Status", width: 12, value: event => event.status === "expired" ? "Expired" : "Upcoming" },
+  { header: "New Card", width: 11, value: event => isNewEvent(event) ? "New" : "" },
+  { header: "Event Title", width: 44, value: event => event.title },
+  { header: "Date & Time", width: 34, value: event => event.date },
+  { header: "Page Location", width: 30, value: event => event.pageLocation || event.location || "" },
   { header: "Venue", width: 24, value: event => event.venue },
-  { header: "CE Credit", width: 16, value: event => event.credit },
-  { header: "Tab", width: 18, value: event => event.tab || "" },
-  { header: "Category", width: 18, value: event => event.category || "" },
-  { header: "Accordion", width: 22, value: event => event.accordion || "" },
-  { header: "Page Location", width: 28, value: event => event.pageLocation || event.location || "" },
-  { header: "Audit Note", width: 36, value: event => event.statusReason },
-  { header: "Registration Link Check", width: 36, value: event => describeLinkCheck(event) },
-  { header: "Registration URL", width: 40, value: event => event.registrationUrl },
-  { header: "Page URL", width: 34, value: event => event.sourceUrl },
-  { header: "Event ID", width: 16, value: event => event.eventId || "" },
-  { header: "Screenshot URL", width: 30, value: event => event.screenshotUrl || "" },
-  { header: "Screenshot Status", width: 16, value: event => event.screenshotAvailable ? "Available" : "Unavailable" }
+  { header: "CE Credits", width: 14, value: event => event.credit },
+  { header: "Registration Link", width: 34, value: event => describeLinkCheckShort(event) },
+  { header: "Registration URL", width: 44, value: event => event.registrationUrl },
+  { header: "Description", width: 56, value: event => event.description },
+  { header: "Audit Note", width: 30, value: event => event.statusReason },
+  { header: "Expired Card Screenshot", width: 30, value: event => absoluteScreenshotUrl(event) }
 ];
 
 function createReportRows(results) {
   const headers = REPORT_COLUMNS.map(column => column.header);
   const rows = (results.events || []).map(event =>
-    REPORT_COLUMNS.map(column => column.value(event, results.changes) ?? "")
+    REPORT_COLUMNS.map(column => column.value(event) ?? "")
   );
   return { headers, rows };
 }
@@ -2281,6 +2268,12 @@ function getSplitGroupKey(event) {
   return groupLabel || "General Events";
 }
 
+function toTitleCaseLabel(text) {
+  const value = String(text || "").trim();
+  if (!value || value !== value.toUpperCase()) return value;
+  return value.toLowerCase().replace(/\b([a-z])/g, letter => letter.toUpperCase());
+}
+
 function excelColumnLetter(index) {
   let n = index;
   let letters = "";
@@ -2295,101 +2288,147 @@ function excelColumnLetter(index) {
 const REPORT_EXTRA_COLORS = {
   newBg: "FFE7F0FB",
   newText: "FF1F5FA8",
-  noteText: "FF9A6514",
-  noteBg: "FFFFF6E5"
+  newBorder: "FFB9D0EC",
+  noteText: "FF8A5A12",
+  noteBg: "FFFFF6E5",
+  gold: "FFC2872B",
+  goldSoft: "FFFBF5E9",
+  link: "FF00573D"
 };
+
+const XL_FONT = "Calibri";
+
+function fillOf(argb) {
+  return { type: "pattern", pattern: "solid", fgColor: { argb } };
+}
 
 function styleBannerCell(cell, { value, size = 10, bold = false, italic = false, color, fill }) {
   cell.value = value;
-  cell.font = { name: "Calibri", size, bold, italic, color: { argb: color } };
-  cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: fill } };
+  cell.font = { name: XL_FONT, size, bold, italic, color: { argb: color } };
+  cell.fill = fillOf(fill);
   cell.alignment = { vertical: "middle", horizontal: "left", indent: 1, wrapText: true };
 }
 
+function setHyperlink(cell, url, label) {
+  const text = String(url || "").trim();
+  if (!/^https?:\/\//i.test(text)) {
+    cell.value = text;
+    return false;
+  }
+  cell.value = { text: label || text, hyperlink: text };
+  return true;
+}
+
+/* One event list: the "All Events" tab or one page-section tab */
 function populateStyledAuditSheet(worksheet, headers, eventRows, metaInfo = {}) {
+  const HEADER_ROW = 6;
   const lastCol = excelColumnLetter(headers.length);
   const col = name => headers.indexOf(name);
   const idx = {
     status: col("Status"),
-    change: col("Change Since Last Audit"),
-    title: col("Title"),
-    date: col("Date"),
+    isNew: col("New Card"),
+    title: col("Event Title"),
+    date: col("Date & Time"),
+    location: col("Page Location"),
     description: col("Description"),
     note: col("Audit Note"),
-    link: col("Registration Link Check")
+    link: col("Registration Link"),
+    url: col("Registration URL"),
+    shot: col("Expired Card Screenshot")
   };
 
-  worksheet.views = [{ state: "frozen", ySplit: 5, xSplit: idx.title >= 0 ? idx.title + 1 : 0 }];
+  worksheet.views = [{ state: "frozen", ySplit: HEADER_ROW, xSplit: idx.title >= 0 ? idx.title + 1 : 0, showGridLines: false }];
+  worksheet.properties.tabColor = { argb: BRAND_COLORS.greenPrimary };
 
+  // Row 1: title
   worksheet.mergeCells(`A1:${lastCol}1`);
   styleBannerCell(worksheet.getCell("A1"), {
-    value: `STANDARD PROCESS · EVENTS CONTENT MONITOR — ${metaInfo.sheetLabel || "EVENT AUDIT"}`,
-    size: 13,
+    value: `Events Content Monitor  ·  ${metaInfo.sheetLabel || "Event Audit"}`,
+    size: 15,
     bold: true,
     color: BRAND_COLORS.white,
     fill: BRAND_COLORS.greenDark
   });
-  worksheet.getRow(1).height = 28;
+  worksheet.getRow(1).height = 32;
 
-  const subParts = [
-    `Source: ${metaInfo.pageUrl || ""}`,
-    `Audited: ${formatAuditTime(metaInfo.scannedAt, metaInfo.timezone)}`,
-    metaInfo.runLabel || "",
-    metaInfo.comparedLabel || ""
-  ].filter(Boolean);
+  // Row 2: what was audited and when
   worksheet.mergeCells(`A2:${lastCol}2`);
   styleBannerCell(worksheet.getCell("A2"), {
-    value: subParts.join("   |   "),
-    italic: true,
+    value: [
+      metaInfo.pageUrl ? `Page: ${metaInfo.pageUrl}` : "",
+      metaInfo.scannedAt ? `Audited: ${formatAuditTime(metaInfo.scannedAt, metaInfo.timezone)}` : "",
+      metaInfo.runLabel || ""
+    ].filter(Boolean).join("     ·     "),
     color: BRAND_COLORS.greenDark,
     fill: BRAND_COLORS.greenSoft
   });
-  worksheet.getRow(2).height = 21;
+  worksheet.getRow(2).height = 20;
 
+  // Row 3: the numbers for this tab
   const valueAt = (row, i) => (i >= 0 ? String(row[i] ?? "") : "");
-  const expiredCount = eventRows.filter(r => valueAt(r, idx.status).toLowerCase() === "expired").length;
-  const upcomingCount = eventRows.length - expiredCount;
-  const newCount = eventRows.filter(r => /New card/.test(valueAt(r, idx.change))).length;
-  const linkIssueCount = eventRows.filter(r => /^Broken/.test(valueAt(r, idx.link))).length;
-  const firstAudit = eventRows.some(r => valueAt(r, idx.change) === "First audit");
-
-  const summaryParts = [
-    `Total: ${eventRows.length}`,
-    `Expired (highlighted red): ${expiredCount}`,
-    `Upcoming: ${upcomingCount}`,
-    firstAudit ? "New cards: first audit" : `New cards (highlighted blue): ${newCount}`,
-    `Broken registration links: ${linkIssueCount}`
-  ];
+  const expiredCount = eventRows.filter(r => valueAt(r, idx.status) === "Expired").length;
+  const newCount = eventRows.filter(r => valueAt(r, idx.isNew) === "New").length;
+  const brokenCount = eventRows.filter(r => /^Broken/.test(valueAt(r, idx.link))).length;
   worksheet.mergeCells(`A3:${lastCol}3`);
-  styleBannerCell(worksheet.getCell("A3"), {
-    value: `Summary — ${summaryParts.join("   |   ")}`,
-    bold: true,
-    color: expiredCount > 0 ? BRAND_COLORS.expiredText : BRAND_COLORS.greenPrimary,
-    fill: expiredCount > 0 ? BRAND_COLORS.expiredBg : BRAND_COLORS.upcomingBg
-  });
-  worksheet.getRow(3).height = 22;
-  worksheet.getRow(4).height = 8;
+  const totals = worksheet.getCell("A3");
+  totals.value = {
+    richText: [
+      { text: `${eventRows.length} events`, font: { name: XL_FONT, size: 11, bold: true, color: { argb: BRAND_COLORS.greenDark } } },
+      { text: "     ·     ", font: { name: XL_FONT, size: 11, color: { argb: BRAND_COLORS.textMuted } } },
+      { text: `${expiredCount} expired`, font: { name: XL_FONT, size: 11, bold: true, color: { argb: expiredCount ? BRAND_COLORS.expiredText : BRAND_COLORS.textMuted } } },
+      { text: "     ·     ", font: { name: XL_FONT, size: 11, color: { argb: BRAND_COLORS.textMuted } } },
+      { text: `${eventRows.length - expiredCount} upcoming`, font: { name: XL_FONT, size: 11, bold: true, color: { argb: BRAND_COLORS.upcomingText } } },
+      { text: "     ·     ", font: { name: XL_FONT, size: 11, color: { argb: BRAND_COLORS.textMuted } } },
+      { text: `${newCount} new card${newCount === 1 ? "" : "s"}`, font: { name: XL_FONT, size: 11, bold: true, color: { argb: newCount ? REPORT_EXTRA_COLORS.newText : BRAND_COLORS.textMuted } } },
+      { text: "     ·     ", font: { name: XL_FONT, size: 11, color: { argb: BRAND_COLORS.textMuted } } },
+      { text: `${brokenCount} broken link${brokenCount === 1 ? "" : "s"}`, font: { name: XL_FONT, size: 11, bold: true, color: { argb: brokenCount ? BRAND_COLORS.expiredText : BRAND_COLORS.textMuted } } }
+    ]
+  };
+  totals.fill = fillOf(BRAND_COLORS.white);
+  totals.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
+  worksheet.getRow(3).height = 24;
 
-  const headerRow = worksheet.getRow(5);
+  // Row 4: colour key
+  worksheet.mergeCells(`A4:${lastCol}4`);
+  const key = worksheet.getCell("A4");
+  key.value = {
+    richText: [
+      { text: "Colour key:   ", font: { name: XL_FONT, size: 9.5, bold: true, color: { argb: BRAND_COLORS.textMuted } } },
+      { text: " Expired ", font: { name: XL_FONT, size: 9.5, bold: true, color: { argb: BRAND_COLORS.expiredText } } },
+      { text: "= red row     ", font: { name: XL_FONT, size: 9.5, color: { argb: BRAND_COLORS.textMuted } } },
+      { text: " New ", font: { name: XL_FONT, size: 9.5, bold: true, color: { argb: REPORT_EXTRA_COLORS.newText } } },
+      { text: "= new card (blue)     ", font: { name: XL_FONT, size: 9.5, color: { argb: BRAND_COLORS.textMuted } } },
+      { text: " Not checked ", font: { name: XL_FONT, size: 9.5, bold: true, color: { argb: REPORT_EXTRA_COLORS.noteText } } },
+      { text: "= link the website did not let us check (amber)     ", font: { name: XL_FONT, size: 9.5, color: { argb: BRAND_COLORS.textMuted } } },
+      { text: "Use the filter arrows in the header row to show only what you need.", font: { name: XL_FONT, size: 9.5, italic: true, color: { argb: BRAND_COLORS.textMuted } } }
+    ]
+  };
+  key.fill = fillOf(BRAND_COLORS.zebraRow);
+  key.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
+  worksheet.getRow(4).height = 19;
+  worksheet.getRow(5).height = 6;
+
+  // Header row
+  const headerRow = worksheet.getRow(HEADER_ROW);
   headerRow.height = 30;
   headers.forEach((header, colIdx) => {
     const cell = headerRow.getCell(colIdx + 1);
     cell.value = header;
-    cell.font = { name: "Calibri", size: 11, bold: true, color: { argb: BRAND_COLORS.white } };
-    cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: BRAND_COLORS.greenPrimary } };
-    cell.alignment = { vertical: "middle", horizontal: colIdx === idx.status ? "center" : "left", wrapText: true };
+    cell.font = { name: XL_FONT, size: 11, bold: true, color: { argb: BRAND_COLORS.white } };
+    cell.fill = fillOf(BRAND_COLORS.greenPrimary);
+    const centered = colIdx === idx.status || colIdx === idx.isNew;
+    cell.alignment = { vertical: "middle", horizontal: centered ? "center" : "left", wrapText: true, indent: centered ? 0 : 1 };
     cell.border = {
-      top: { style: "thin", color: { argb: BRAND_COLORS.greenDark } },
-      bottom: { style: "medium", color: { argb: BRAND_COLORS.greenDark } },
-      left: { style: "thin", color: { argb: BRAND_COLORS.greenSoft } },
-      right: { style: "thin", color: { argb: BRAND_COLORS.greenSoft } }
+      bottom: { style: "medium", color: { argb: REPORT_EXTRA_COLORS.gold } },
+      right: { style: "thin", color: { argb: BRAND_COLORS.greenDark } }
     };
   });
 
+  // Event rows
   eventRows.forEach((rowValues, rowIdx) => {
-    const excelRow = worksheet.getRow(6 + rowIdx);
-    const isExpired = valueAt(rowValues, idx.status).toLowerCase() === "expired";
-    const changeText = valueAt(rowValues, idx.change);
+    const excelRow = worksheet.getRow(HEADER_ROW + 1 + rowIdx);
+    const isExpired = valueAt(rowValues, idx.status) === "Expired";
+    const isNew = valueAt(rowValues, idx.isNew) === "New";
     const linkText = valueAt(rowValues, idx.link);
 
     const rowFill = isExpired
@@ -2403,129 +2442,176 @@ function populateStyledAuditSheet(worksheet, headers, eventRows, metaInfo = {}) 
 
       let fontColor = BRAND_COLORS.textDark;
       let bold = false;
+      let underline = false;
       let fill = rowFill;
+      let horizontal = "left";
 
       if (colIdx === idx.status) {
         bold = true;
+        horizontal = "center";
         fontColor = isExpired ? BRAND_COLORS.expiredText : BRAND_COLORS.upcomingText;
         fill = isExpired ? BRAND_COLORS.expiredBg : BRAND_COLORS.upcomingBg;
-      } else if (colIdx === idx.change) {
-        if (/Newly expired|Link broke/.test(changeText)) {
-          bold = true;
-          fontColor = BRAND_COLORS.expiredText;
-          fill = BRAND_COLORS.expiredBg;
-        } else if (/New card/.test(changeText)) {
+      } else if (colIdx === idx.isNew) {
+        horizontal = "center";
+        if (isNew) {
           bold = true;
           fontColor = REPORT_EXTRA_COLORS.newText;
           fill = REPORT_EXTRA_COLORS.newBg;
-        } else if (/Link fixed/.test(changeText)) {
-          bold = true;
-          fontColor = BRAND_COLORS.upcomingText;
-          fill = BRAND_COLORS.upcomingBg;
-        } else {
-          fontColor = BRAND_COLORS.textMuted;
         }
+      } else if (colIdx === idx.title) {
+        bold = true;
+        fontColor = isExpired ? BRAND_COLORS.expiredText : isNew ? REPORT_EXTRA_COLORS.newText : BRAND_COLORS.greenDark;
+      } else if (colIdx === idx.location) {
+        fontColor = BRAND_COLORS.greenDark;
+        bold = isNew;
       } else if (colIdx === idx.link) {
         if (/^Broken/.test(linkText)) {
           bold = true;
           fontColor = BRAND_COLORS.expiredText;
           fill = BRAND_COLORS.expiredBg;
-        } else if (/^Not checked|^No registration/.test(linkText)) {
+        } else if (/^Not checked|^No link/.test(linkText)) {
           fontColor = REPORT_EXTRA_COLORS.noteText;
           fill = REPORT_EXTRA_COLORS.noteBg;
-        } else if (linkText === "OK") {
+        } else if (linkText === "Working") {
           fontColor = BRAND_COLORS.upcomingText;
+          bold = true;
         }
-      } else if (isExpired && (colIdx === idx.title || colIdx === idx.date || colIdx === idx.note)) {
+      } else if (colIdx === idx.url || colIdx === idx.shot) {
+        if (setHyperlink(cell, val, colIdx === idx.shot && val ? "View screenshot" : undefined)) {
+          fontColor = REPORT_EXTRA_COLORS.link;
+          underline = true;
+        }
+      } else if (colIdx === idx.description || colIdx === idx.note) {
+        fontColor = isExpired && colIdx === idx.note ? BRAND_COLORS.expiredText : BRAND_COLORS.textMuted;
+      } else if (isExpired && colIdx === idx.date) {
         fontColor = BRAND_COLORS.expiredText;
-        bold = colIdx === idx.title;
       }
 
-      cell.font = { name: "Calibri", size: 10.5, bold, color: { argb: fontColor } };
-      cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: fill } };
-      cell.alignment = { vertical: "top", horizontal: colIdx === idx.status ? "center" : "left", wrapText: true };
+      cell.font = { name: XL_FONT, size: 10.5, bold, underline, color: { argb: fontColor } };
+      cell.fill = fillOf(fill);
+      cell.alignment = { vertical: "top", horizontal, wrapText: true, indent: horizontal === "left" ? 1 : 0 };
       cell.border = {
-        top: { style: "thin", color: { argb: rowBorder } },
         bottom: { style: "thin", color: { argb: rowBorder } },
-        left: { style: "thin", color: { argb: rowBorder } },
-        right: { style: "thin", color: { argb: rowBorder } }
+        right: { style: "hair", color: { argb: rowBorder } }
       };
     });
 
-    const maxLen = Math.max(valueAt(rowValues, idx.description).length, valueAt(rowValues, idx.title).length * 2);
-    excelRow.height = maxLen > 180 ? 48 : maxLen > 90 ? 34 : 24;
+    const maxLen = Math.max(valueAt(rowValues, idx.description).length * 0.7, valueAt(rowValues, idx.title).length * 1.6);
+    excelRow.height = maxLen > 180 ? 60 : maxLen > 110 ? 46 : maxLen > 60 ? 32 : 22;
   });
 
-  worksheet.autoFilter = `A5:${lastCol}${Math.max(5, 5 + eventRows.length)}`;
+  if (!eventRows.length) {
+    worksheet.mergeCells(`A${HEADER_ROW + 1}:${lastCol}${HEADER_ROW + 1}`);
+    const empty = worksheet.getCell(`A${HEADER_ROW + 1}`);
+    empty.value = "No event cards in this section.";
+    empty.font = { name: XL_FONT, size: 10.5, italic: true, color: { argb: BRAND_COLORS.textMuted } };
+    empty.alignment = { indent: 1 };
+  }
+
+  worksheet.autoFilter = `A${HEADER_ROW}:${lastCol}${Math.max(HEADER_ROW, HEADER_ROW + eventRows.length)}`;
 
   headers.forEach((header, colIdx) => {
-    const preset = REPORT_COLUMNS.find(column => column.header === header)?.width || 18;
-    const longest = eventRows.reduce((max, r) => {
-      const firstLine = String(r[colIdx] ?? "").split("\n")[0] || "";
-      return Math.max(max, Math.min(48, firstLine.length));
-    }, header.length);
-    worksheet.getColumn(colIdx + 1).width = Math.max(preset, Math.min(48, longest + 4));
+    worksheet.getColumn(colIdx + 1).width = REPORT_COLUMNS.find(column => column.header === header)?.width || 18;
   });
+
+  worksheet.pageSetup = {
+    orientation: "landscape",
+    fitToPage: true,
+    fitToWidth: 1,
+    fitToHeight: 0,
+    printTitlesRow: `${HEADER_ROW}:${HEADER_ROW}`
+  };
 }
 
 /* First tab of the split-tab report: the key facts and short lists */
 function populateSummarySheet(worksheet, results, metaInfo = {}) {
   const events = Array.isArray(results.events) ? results.events : [];
-  const changes = results.changes || null;
-  const counts = changes?.counts || {};
   const expired = events.filter(event => event.status === "expired");
   const newEvents = events.filter(isNewEvent);
   const broken = events.filter(event => event.registrationLinkValid === false);
   const notChecked = events.filter(event => event.registrationLinkNote).length;
-  const removed = changes?.items?.removedEvents || [];
+  const WIDTHS = [44, 34, 32, 26, 44];
+  const LAST = excelColumnLetter(WIDTHS.length);
 
-  worksheet.columns = [{ width: 38 }, { width: 34 }, { width: 30 }, { width: 56 }];
+  worksheet.columns = WIDTHS.map(width => ({ width }));
   worksheet.views = [{ showGridLines: false }];
+  worksheet.pageSetup = { orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
 
   let r = 1;
-  const merged = (text, opts) => {
-    worksheet.mergeCells(`A${r}:D${r}`);
+  const merged = (text, opts, height) => {
+    worksheet.mergeCells(`A${r}:${LAST}${r}`);
     styleBannerCell(worksheet.getCell(`A${r}`), { value: text, ...opts });
+    if (height) worksheet.getRow(r).height = height;
     r += 1;
   };
-  const gap = (h = 10) => { worksheet.getRow(r).height = h; r += 1; };
-  const section = text => {
-    gap();
-    merged(text, { size: 11.5, bold: true, color: BRAND_COLORS.white, fill: BRAND_COLORS.greenPrimary });
-    worksheet.getRow(r - 1).height = 22;
+  const gap = (h = 12) => { worksheet.getRow(r).height = h; r += 1; };
+  const section = (text, accent = BRAND_COLORS.greenPrimary) => {
+    gap(14);
+    merged(text, { size: 12, bold: true, color: BRAND_COLORS.white, fill: accent }, 24);
   };
-  const keyValue = (label, value, tone) => {
+  const keyValue = (label, value, link) => {
     const a = worksheet.getCell(`A${r}`);
     a.value = label;
-    a.font = { name: "Calibri", size: 10.5, bold: true, color: { argb: BRAND_COLORS.greenDark } };
+    a.font = { name: XL_FONT, size: 10.5, bold: true, color: { argb: BRAND_COLORS.greenDark } };
     a.alignment = { vertical: "top", indent: 1 };
-    worksheet.mergeCells(`B${r}:D${r}`);
+    worksheet.mergeCells(`B${r}:${LAST}${r}`);
     const b = worksheet.getCell(`B${r}`);
-    b.value = value;
-    const color = tone === "bad" ? BRAND_COLORS.expiredText : tone === "new" ? REPORT_EXTRA_COLORS.newText : BRAND_COLORS.textDark;
-    b.font = { name: "Calibri", size: 10.5, bold: Boolean(tone), color: { argb: color } };
+    const linked = link && setHyperlink(b, value);
+    if (!linked) b.value = value;
+    b.font = { name: XL_FONT, size: 10.5, underline: Boolean(linked), color: { argb: linked ? REPORT_EXTRA_COLORS.link : BRAND_COLORS.textDark } };
     b.alignment = { vertical: "top", horizontal: "left", wrapText: true };
     [a, b].forEach(cell => {
-      cell.border = { bottom: { style: "thin", color: { argb: BRAND_COLORS.greenBorder } } };
+      cell.border = { bottom: { style: "hair", color: { argb: BRAND_COLORS.greenBorder } } };
     });
+    worksheet.getRow(r).height = 19;
     r += 1;
   };
-  const table = (headers, rows, emptyText, tone) => {
+
+  // Five coloured tiles: label row + big number row
+  const tiles = (items) => {
+    const labelRow = worksheet.getRow(r);
+    const numberRow = worksheet.getRow(r + 1);
+    labelRow.height = 22;
+    numberRow.height = 38;
+    items.forEach((tile, i) => {
+      const label = labelRow.getCell(i + 1);
+      const number = numberRow.getCell(i + 1);
+      label.value = tile.label.toUpperCase();
+      label.font = { name: XL_FONT, size: 9.5, bold: true, color: { argb: tile.text } };
+      number.value = tile.value;
+      number.font = { name: XL_FONT, size: 22, bold: true, color: { argb: tile.text } };
+      [label, number].forEach(cell => {
+        cell.fill = fillOf(tile.bg);
+        cell.alignment = { vertical: "middle", horizontal: "center" };
+        cell.border = {
+          left: { style: "thick", color: { argb: BRAND_COLORS.white } },
+          right: { style: "thick", color: { argb: BRAND_COLORS.white } }
+        };
+      });
+      label.border.top = { style: "medium", color: { argb: tile.accent } };
+    });
+    r += 2;
+  };
+
+  const table = (headers, rows, emptyText, tone, linkCols = []) => {
     const headRow = worksheet.getRow(r);
+    headRow.height = 20;
     headers.forEach((header, i) => {
       const cell = headRow.getCell(i + 1);
       cell.value = header;
-      cell.font = { name: "Calibri", size: 10.5, bold: true, color: { argb: BRAND_COLORS.greenDark } };
-      cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: BRAND_COLORS.greenSoft } };
+      cell.font = { name: XL_FONT, size: 10.5, bold: true, color: { argb: BRAND_COLORS.greenDark } };
+      cell.fill = fillOf(BRAND_COLORS.greenSoft);
+      cell.alignment = { vertical: "middle", indent: 1 };
       cell.border = { bottom: { style: "thin", color: { argb: BRAND_COLORS.greenBorder } } };
     });
     r += 1;
     if (!rows.length) {
-      worksheet.mergeCells(`A${r}:D${r}`);
+      worksheet.mergeCells(`A${r}:${LAST}${r}`);
       const cell = worksheet.getCell(`A${r}`);
       cell.value = emptyText;
-      cell.font = { name: "Calibri", size: 10.5, italic: true, color: { argb: BRAND_COLORS.textMuted } };
-      cell.alignment = { indent: 1 };
+      cell.font = { name: XL_FONT, size: 10.5, italic: true, color: { argb: BRAND_COLORS.textMuted } };
+      cell.alignment = { indent: 1, vertical: "middle" };
+      worksheet.getRow(r).height = 20;
       r += 1;
       return;
     }
@@ -2533,97 +2619,98 @@ function populateSummarySheet(worksheet, results, metaInfo = {}) {
       const row = worksheet.getRow(r);
       values.forEach((value, i) => {
         const cell = row.getCell(i + 1);
-        cell.value = value ?? "";
-        const color = i === 0 && tone === "bad" ? BRAND_COLORS.expiredText
+        const linked = linkCols.includes(i) && setHyperlink(cell, value, value && i === linkCols[linkCols.length - 1] && /screenshot/i.test(headers[i]) ? "View screenshot" : undefined);
+        if (!linked) cell.value = value ?? "";
+        const color = linked ? REPORT_EXTRA_COLORS.link
+          : i === 0 && tone === "bad" ? BRAND_COLORS.expiredText
           : i === 0 && tone === "new" ? REPORT_EXTRA_COLORS.newText
+          : i === 0 ? BRAND_COLORS.greenDark
           : BRAND_COLORS.textDark;
-        cell.font = { name: "Calibri", size: 10.5, bold: i === 0, color: { argb: color } };
-        cell.alignment = { vertical: "top", wrapText: true };
-        cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: rowIdx % 2 ? BRAND_COLORS.zebraRow : BRAND_COLORS.white } };
+        cell.font = { name: XL_FONT, size: 10.5, bold: i === 0, underline: Boolean(linked), color: { argb: color } };
+        cell.alignment = { vertical: "top", wrapText: true, indent: 1 };
+        cell.fill = fillOf(rowIdx % 2 ? BRAND_COLORS.zebraRow : BRAND_COLORS.white);
         cell.border = { bottom: { style: "hair", color: { argb: BRAND_COLORS.greenBorder } } };
       });
       r += 1;
     });
   };
 
-  merged("STANDARD PROCESS · EVENTS CONTENT MONITOR — AUDIT SUMMARY", {
-    size: 14, bold: true, color: BRAND_COLORS.white, fill: BRAND_COLORS.greenDark
-  });
-  worksheet.getRow(1).height = 30;
-  merged("Key results of this audit. The other tabs list every event card; filter the \"Change Since Last Audit\" and \"Registration Link Check\" columns to focus on what needs attention.", {
-    italic: true, color: BRAND_COLORS.greenDark, fill: BRAND_COLORS.greenSoft
-  });
-  worksheet.getRow(2).height = 30;
+  merged("Events Content Monitor  ·  Audit Summary", { size: 17, bold: true, color: BRAND_COLORS.white, fill: BRAND_COLORS.greenDark }, 38);
+  merged(
+    "What this audit found, at a glance. Every event card is listed in the \"All Events\" tab, and again in one tab per section of the page.",
+    { color: BRAND_COLORS.greenDark, fill: BRAND_COLORS.greenSoft },
+    24
+  );
 
   section("AUDIT DETAILS");
-  keyValue("Audited page", results.pageUrl || "");
+  keyValue("Audited page", results.pageUrl || "", true);
   keyValue("Audited on", formatAuditTime(results.scannedAt, metaInfo.timezone));
   keyValue("Audit", describeAuditRun(results));
-  keyValue(
-    "Compared with",
-    !changes ? "Not available"
-      : changes.firstAudit ? "First saved audit of this page — changes will be shown from the next audit"
-      : `Previous audit of ${formatAuditTime(changes.comparedTo?.scannedAt, metaInfo.timezone)}`
-  );
 
-  section("RESULTS");
-  keyValue("Event cards scanned", events.length);
-  keyValue("Expired", expired.length, expired.length ? "bad" : null);
-  keyValue("Upcoming", events.length - expired.length);
-  keyValue("New cards since last audit", changes && !changes.firstAudit ? newEvents.length : "First audit", newEvents.length ? "new" : null);
-  keyValue("Broken registration links", broken.length, broken.length ? "bad" : null);
-  keyValue("Links not checked (website blocks automated checks)", notChecked);
-
-  if (changes && !changes.firstAudit) {
-    section("CHANGES SINCE LAST AUDIT");
-    keyValue("Newly expired", counts.newlyExpired || 0, counts.newlyExpired ? "bad" : null);
-    keyValue("Registration links that broke", counts.linksBroken || 0, counts.linksBroken ? "bad" : null);
-    keyValue("New cards", counts.newEvents || 0, counts.newEvents ? "new" : null);
-    keyValue("Removed cards", counts.removedEvents || 0);
-    keyValue("Registration links fixed", counts.linksFixed || 0);
-  }
-  if (changes?.warning) {
-    gap();
-    merged(`Warning: ${changes.warning}`, { bold: true, color: BRAND_COLORS.expiredText, fill: BRAND_COLORS.expiredBg });
-    worksheet.getRow(r - 1).height = 34;
-  }
-
-  section(`NEW CARDS (${changes && !changes.firstAudit ? newEvents.length : "first audit"})`);
-  table(
-    ["Title", "Date", "Page location", "Registration URL"],
-    newEvents.map(event => [event.title, event.date, event.pageLocation || "", event.registrationUrl || ""]),
-    changes && !changes.firstAudit ? "No new cards since the last audit." : "This is the first saved audit, so there is nothing to compare with yet.",
-    "new"
-  );
-
-  if (changes && !changes.firstAudit) {
-    section(`REMOVED CARDS (${counts.removedEvents || 0})`);
-    table(
-      ["Title", "Date", "Page location", "Registration URL"],
-      removed.map(item => [item.title, item.date, item.pageLocation, item.registrationUrl]),
-      "No cards were removed since the last audit."
+  section("RESULTS AT A GLANCE");
+  gap(6);
+  tiles([
+    { label: "Events", value: events.length, bg: BRAND_COLORS.greenSoft, text: BRAND_COLORS.greenDark, accent: BRAND_COLORS.greenPrimary },
+    { label: "Expired", value: expired.length, bg: expired.length ? BRAND_COLORS.expiredBg : BRAND_COLORS.zebraRow, text: expired.length ? BRAND_COLORS.expiredText : BRAND_COLORS.textMuted, accent: BRAND_COLORS.expiredText },
+    { label: "Upcoming", value: events.length - expired.length, bg: BRAND_COLORS.upcomingBg, text: BRAND_COLORS.upcomingText, accent: BRAND_COLORS.upcomingText },
+    { label: "New cards", value: newEvents.length, bg: newEvents.length ? REPORT_EXTRA_COLORS.newBg : BRAND_COLORS.zebraRow, text: newEvents.length ? REPORT_EXTRA_COLORS.newText : BRAND_COLORS.textMuted, accent: REPORT_EXTRA_COLORS.newText },
+    { label: "Broken links", value: broken.length, bg: broken.length ? BRAND_COLORS.expiredBg : BRAND_COLORS.zebraRow, text: broken.length ? BRAND_COLORS.expiredText : BRAND_COLORS.textMuted, accent: BRAND_COLORS.expiredText }
+  ]);
+  if (notChecked) {
+    merged(
+      `${notChecked} registration link${notChecked === 1 ? " was" : "s were"} not checked because the website blocks automated checks. They are marked "Not checked" (amber) in the event tabs.`,
+      { italic: true, size: 9.5, color: REPORT_EXTRA_COLORS.noteText, fill: REPORT_EXTRA_COLORS.noteBg },
+      20
     );
-    if ((counts.removedEvents || 0) > removed.length) {
-      merged(`Showing the first ${removed.length} of ${counts.removedEvents} removed cards.`, {
-        italic: true, color: BRAND_COLORS.textMuted, fill: BRAND_COLORS.white
-      });
-    }
+  }
+  if (results.changes?.warning) {
+    gap(6);
+    merged(`Check the page: ${results.changes.warning}`, { bold: true, color: BRAND_COLORS.expiredText, fill: BRAND_COLORS.expiredBg }, 34);
   }
 
-  section(`BROKEN REGISTRATION LINKS (${broken.length})`);
+  section(`NEW CARDS FOUND (${newEvents.length})`, REPORT_EXTRA_COLORS.newText);
   table(
-    ["Title", "Reason", "Page location", "Registration URL"],
-    broken.map(event => [event.title, describeLinkProblem(event), event.pageLocation || "", event.registrationUrl || ""]),
-    "No broken registration links.",
-    "bad"
+    ["Event title", "Date & time", "Page location", "Venue", "Registration URL"],
+    newEvents.map(event => [event.title, event.date, event.pageLocation || "", event.venue || "", event.registrationUrl || ""]),
+    "No new cards were found in this audit.",
+    "new",
+    [4]
   );
 
-  section(`EXPIRED CARDS (${expired.length})`);
+  section(`EXPIRED EVENTS (${expired.length})`, expired.length ? BRAND_COLORS.expiredText : BRAND_COLORS.greenPrimary);
   table(
-    ["Title", "Date", "Page location", "Audit note"],
-    expired.map(event => [event.title, event.date, event.pageLocation || "", event.statusReason || ""]),
-    "No expired cards. Every listing is upcoming.",
-    "bad"
+    ["Event title", "Date & time", "Page location", "Audit note", "Screenshot"],
+    expired.map(event => [event.title, event.date, event.pageLocation || "", event.statusReason || "", absoluteScreenshotUrl(event)]),
+    "No expired events. Every listing is upcoming.",
+    "bad",
+    [4]
+  );
+
+  section(`BROKEN REGISTRATION LINKS (${broken.length})`, broken.length ? BRAND_COLORS.expiredText : BRAND_COLORS.greenPrimary);
+  table(
+    ["Event title", "Problem", "Page location", "Date & time", "Registration URL"],
+    broken.map(event => [event.title, describeLinkProblem(event), event.pageLocation || "", event.date || "", event.registrationUrl || ""]),
+    "No broken registration links. Every checked link works.",
+    "bad",
+    [4]
+  );
+
+  // Where the cards are on the page
+  const groups = new Map();
+  for (const event of events) {
+    const key = getSplitGroupKey(event);
+    const entry = groups.get(key) || { total: 0, expired: 0, isNew: 0, broken: 0 };
+    entry.total += 1;
+    if (event.status === "expired") entry.expired += 1;
+    if (isNewEvent(event)) entry.isNew += 1;
+    if (event.registrationLinkValid === false) entry.broken += 1;
+    groups.set(key, entry);
+  }
+  section(`EVENTS BY PAGE SECTION (${groups.size} sections)`);
+  table(
+    ["Page section (Excel tab)", "Events", "Expired", "New cards", "Broken links"],
+    [...groups.entries()].map(([name, g]) => [toTitleCaseLabel(name), g.total, g.expired, g.isNew, g.broken]),
+    "No event cards were found."
   );
 }
 
@@ -2631,7 +2718,6 @@ async function createStyledExcelBuffer(results, requestedFormat, options = {}) {
   const formatMode = normalizeReportFormat(requestedFormat);
   const splitTabs = formatMode !== "xlsx-single";
   const { headers, rows } = createReportRows(results);
-  const changes = results.changes;
 
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "Standard Process Events Content Monitor";
@@ -2641,15 +2727,12 @@ async function createStyledExcelBuffer(results, requestedFormat, options = {}) {
     pageUrl: results.pageUrl,
     scannedAt: results.scannedAt,
     timezone: options.timezone,
-    runLabel: describeAuditRun(results),
-    comparedLabel: changes && !changes.firstAudit && changes.comparedTo?.scannedAt
-      ? `Compared with: ${formatAuditTime(changes.comparedTo.scannedAt, options.timezone)}`
-      : changes?.firstAudit ? "First saved audit" : ""
+    runLabel: describeAuditRun(results)
   };
 
   if (!splitTabs) {
     const sheet = workbook.addWorksheet("All Events");
-    populateStyledAuditSheet(sheet, headers, rows, { ...metaInfo, sheetLabel: "ALL EVENTS (SINGLE TAB)" });
+    populateStyledAuditSheet(sheet, headers, rows, { ...metaInfo, sheetLabel: "All Events" });
   } else {
     const usedSheetNames = new Set();
     const summarySheet = workbook.addWorksheet(sanitizeSheetName("Summary", usedSheetNames), {
@@ -2658,7 +2741,7 @@ async function createStyledExcelBuffer(results, requestedFormat, options = {}) {
     populateSummarySheet(summarySheet, results, metaInfo);
 
     const overviewSheet = workbook.addWorksheet(sanitizeSheetName("All Events", usedSheetNames));
-    populateStyledAuditSheet(overviewSheet, headers, rows, { ...metaInfo, sheetLabel: "ALL EVENTS" });
+    populateStyledAuditSheet(overviewSheet, headers, rows, { ...metaInfo, sheetLabel: "All Events" });
 
     const groupedMap = new Map();
     (results.events || []).forEach((event, i) => {
@@ -2668,8 +2751,8 @@ async function createStyledExcelBuffer(results, requestedFormat, options = {}) {
     });
 
     for (const [groupName, groupRows] of groupedMap.entries()) {
-      const groupSheet = workbook.addWorksheet(sanitizeSheetName(groupName, usedSheetNames));
-      populateStyledAuditSheet(groupSheet, headers, groupRows, { ...metaInfo, sheetLabel: groupName.toUpperCase() });
+      const groupSheet = workbook.addWorksheet(sanitizeSheetName(toTitleCaseLabel(groupName), usedSheetNames));
+      populateStyledAuditSheet(groupSheet, headers, groupRows, { ...metaInfo, sheetLabel: toTitleCaseLabel(groupName) });
     }
   }
 
@@ -2779,86 +2862,16 @@ function getAppBaseUrl() {
   return vercelHost ? `https://${vercelHost.replace(/\/+$/, "")}` : "";
 }
 
-const CHANGE_LABELS = {
-  newlyExpired: "Newly expired",
-  linksBroken: "Registration links that broke",
-  newEvents: "New cards",
-  removedEvents: "Removed cards",
-  linksFixed: "Registration links fixed"
-};
-
-function buildChangesEmailParts(changes, timezone) {
-  if (!changes) return { html: "", text: [] };
-
-  const warningHtml = changes.warning
-    ? `
-      <div style="margin-top: 20px; padding: 12px 14px; border-radius: 8px; border-left: 4px solid #A9362F; background: #FFF8F7; font-size: 13px; color: #9D3029; font-weight: 600;">
-        Warning: ${escapeHtmlEmail(changes.warning)}
-      </div>`
-    : "";
-  const warningText = changes.warning ? ["", `WARNING: ${changes.warning}`] : [];
-
-  if (changes.firstAudit) {
-    return {
-      html: `
-        <div style="margin-top: 20px; font-size: 13px; color: #59645D;">
-          <strong style="color: #084726;">Changes since last audit:</strong>
-          this is the first saved audit of this page. Changes will be shown from the next audit.
-        </div>${warningHtml}`,
-      text: ["", "CHANGES SINCE LAST AUDIT", "• First saved audit of this page. Changes will be shown from the next audit.", ...warningText]
-    };
-  }
-
-  const counts = changes.counts || {};
-  const order = ["newlyExpired", "linksBroken", "newEvents", "removedEvents", "linksFixed"];
-  const since = changes.comparedTo?.scannedAt
-    ? formatAuditTime(changes.comparedTo.scannedAt, timezone)
-    : "the previous audit";
-
-  if (!changes.totalChanges) {
-    return {
-      html: `
-        <div style="margin-top: 20px; padding: 12px 14px; border-radius: 8px; background: #F1FAF4; border: 1px solid #CDE2D2; font-size: 13px; color: #084726;">
-          <strong>No changes since the last audit</strong> (${escapeHtmlEmail(since)}).
-        </div>${warningHtml}`,
-      text: ["", "CHANGES SINCE LAST AUDIT", `• No changes since the last audit (${since}).`, ...warningText]
-    };
-  }
-
-  const rowsHtml = order
-    .filter(type => counts[type] > 0)
-    .map(type => {
-      const examples = type === "newEvents" ? "" : (changes.items?.[type] || []).slice(0, 3)
-        .map(item => escapeHtmlEmail(item.title))
-        .join("; ");
-      const isBad = type === "newlyExpired" || type === "linksBroken";
-      return `
-        <tr>
-          <td style="padding: 8px 10px; border-top: 1px solid #E4EBE6; font-weight: 700; color: ${isBad ? "#9D3029" : "#084726"}; white-space: nowrap;">${counts[type]}</td>
-          <td style="padding: 8px 10px; border-top: 1px solid #E4EBE6;">
-            <div style="font-weight: 600; color: #303B35;">${CHANGE_LABELS[type]}</div>
-            ${examples ? `<div style="font-size: 12px; color: #59645D; margin-top: 2px;">${examples}${counts[type] > 3 ? " …" : ""}</div>` : ""}
-          </td>
-        </tr>`;
-    })
-    .join("");
-
+// Only shown when far fewer cards than usual were found (page may not
+// have loaded fully). No other comparison details go in the email.
+function buildPageWarningEmailParts(changes) {
+  if (!changes?.warning) return { html: "", text: [] };
   return {
     html: `
-      <div style="margin-top: 20px;">
-        <div style="font-size: 12px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #084726; margin-bottom: 8px;">
-          Changes since last audit (${escapeHtmlEmail(since)})
-        </div>
-        <table role="presentation" style="width: 100%; border-collapse: collapse; font-size: 13px; background: #FFFFFF; border: 1px solid #D9E2DB; border-radius: 10px;">
-          ${rowsHtml}
-        </table>
-      </div>${warningHtml}`,
-    text: [
-      "",
-      `CHANGES SINCE LAST AUDIT (${since})`,
-      ...order.filter(type => counts[type] > 0).map(type => `• ${CHANGE_LABELS[type]}: ${counts[type]}`),
-      ...warningText
-    ]
+      <div style="margin-top: 20px; padding: 12px 14px; border-radius: 8px; border-left: 4px solid #A9362F; background: #FFF8F7; font-size: 13px; color: #9D3029; font-weight: 600;">
+        Check the page: ${escapeHtmlEmail(changes.warning)}
+      </div>`,
+    text: ["", `CHECK THE PAGE: ${changes.warning}`]
   };
 }
 
@@ -2882,7 +2895,7 @@ async function emailScheduledReport(settings, results) {
     );
   }
 
-  const changesEmail = buildChangesEmailParts(results.changes, settings.timezone);
+  const changesEmail = buildPageWarningEmailParts(results.changes);
   const linkIssues = Number(results.linkIssues ?? countLinkIssues(results.events)) || 0;
   const appBaseUrl = getAppBaseUrl();
   const reportLink = appBaseUrl
@@ -2905,25 +2918,21 @@ async function emailScheduledReport(settings, results) {
   const fileName = reportFile.fileName;
   const attachment = reportFile.buffer;
   const fileContents = isCsv
-    ? "every event card with its status, change since the last audit and registration link check"
+    ? "every event card with its status, whether it is a new card, its page location and registration link check"
     : normalizedFormat === "xlsx-single"
-      ? "every event card in one tab, with its status, change since the last audit and registration link check"
-      : "a Summary tab with the key results, plus every event card (all events and one tab per section)";
+      ? "every event card in one tab, with its status, whether it is a new card, its page location and registration link check"
+      : "a Summary tab (results, new cards with their location, expired events, broken links), plus every event card in one tab and one tab per page section";
 
-  const newCount = countNewEvents(results);
-  const firstAudit = Boolean(results.changes?.firstAudit) || !results.changes;
   const newEventsList = (results.events || []).filter(isNewEvent);
+  const newCount = newEventsList.length;
   const brokenEvents = (results.events || []).filter(event => event.registrationLinkValid === false);
   const notCheckedCount = (results.events || []).filter(event => event.registrationLinkNote).length;
-  const comparedLabel = results.changes && !results.changes.firstAudit && results.changes.comparedTo?.scannedAt
-    ? formatAuditTime(results.changes.comparedTo.scannedAt, settings.timezone)
-    : "";
 
   const topNew = newEventsList.slice(0, 8);
   const newPreviewText = topNew.length
     ? [
         "",
-        `NEW CARDS SINCE LAST AUDIT (${newEventsList.length})`,
+        `NEW CARDS FOUND (${newEventsList.length})`,
         ...topNew.map((ev, i) => `${i + 1}. ${ev.title || "Untitled event"} — ${ev.date || "Date not listed"}${ev.pageLocation ? ` (${ev.pageLocation})` : ""}`),
         newEventsList.length > topNew.length ? `...and ${newEventsList.length - topNew.length} more in the attached report.` : ""
       ].filter((line, i) => i === 0 || line)
@@ -2932,7 +2941,7 @@ async function emailScheduledReport(settings, results) {
     ? `
       <div style="margin-top: 20px;">
         <div style="font-size: 12px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #1F5FA8; margin-bottom: 8px;">
-          New Cards Since Last Audit (${newEventsList.length})
+          New Cards Found (${newEventsList.length})
         </div>
         <ul style="margin: 0; padding-left: 18px; color: #303B35; font-size: 13.5px;">
           ${topNew.map(ev => `
@@ -3022,8 +3031,7 @@ async function emailScheduledReport(settings, results) {
     `
     : "";
 
-  const totalChanges = results.changes?.totalChanges || 0;
-  const changesSubject = totalChanges > 0 ? ` · ${totalChanges} Change${totalChanges === 1 ? "" : "s"}` : "";
+  const changesSubject = newCount > 0 ? ` · ${newCount} New Card${newCount === 1 ? "" : "s"}` : "";
   const subject = results.expired > 0
     ? `Event Audit Summary: ${results.expired} Expired (${results.total} Total)${changesSubject} · ${runDt.toFormat("MMM d, yyyy")}`
     : `Event Audit Summary: All Clear (${results.total} Scanned)${changesSubject} · ${runDt.toFormat("MMM d, yyyy")}`;
@@ -3042,13 +3050,12 @@ async function emailScheduledReport(settings, results) {
     `• Completed On   : ${completedLabel}`,
     `• Schedule       : ${cadenceLabel}`,
     `• Report File    : ${fileName} (${formatBadge}) — ${fileContents}`,
-    `• Compared With  : ${comparedLabel || "First saved audit (changes will be shown from the next audit)"}`,
     "",
     "RESULTS BREAKDOWN",
     `• Total Listings : ${results.total}`,
     `• Expired        : ${results.expired}`,
     `• Upcoming       : ${results.upcoming}`,
-    `• New cards      : ${firstAudit ? "First audit" : newCount}`,
+    `• New cards      : ${newCount}`,
     `• Broken links   : ${linkIssues}${notCheckedCount ? ` (${notCheckedCount} not checked: the website blocks automated checks)` : ""}`,
     ...changesEmail.text,
     ...newPreviewText,
@@ -3103,7 +3110,7 @@ async function emailScheduledReport(settings, results) {
               </td>
               <td style="width: 25%; background: #E7F0FB; border: 1px solid #C5D8F0; border-radius: 10px; padding: 12px 6px; text-align: center;">
                 <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; color: #1F5FA8;">New Cards</div>
-                <div style="font-size: ${firstAudit ? "13px" : "22px"}; font-weight: 700; color: #1F5FA8; margin-top: ${firstAudit ? "8px" : "2px"};">${firstAudit ? "First audit" : newCount}</div>
+                <div style="font-size: 22px; font-weight: 700; color: #1F5FA8; margin-top: 2px;">${newCount}</div>
               </td>
             </tr>
           </table>
@@ -3122,9 +3129,6 @@ async function emailScheduledReport(settings, results) {
               <strong style="color: #084726;">Broken Registration Links:</strong>
               <span style="color: ${linkIssues > 0 ? "#9D3029" : "#46534B"}; font-weight: ${linkIssues > 0 ? 700 : 400};">${linkIssues}</span>
               ${notCheckedCount ? `<span style="color: #8A6A2B;"> · ${notCheckedCount} not checked (the website blocks automated checks)</span>` : ""}
-            </div>
-            <div style="margin-bottom: 6px;">
-              <strong style="color: #084726;">Compared With:</strong> ${comparedLabel ? escapeHtmlEmail(comparedLabel) : "First saved audit — changes will be shown from the next audit"}
             </div>
             <div>
               <strong style="color: #084726;">Attached Report:</strong> ${escapeHtmlEmail(fileName)} (${escapeHtmlEmail(formatBadge)})
@@ -3547,7 +3551,7 @@ function computeAuditChanges(previous, results) {
   // layout changed, not that half the events were removed.
   let warning = null;
   if (previousEvents.length >= 20 && events.length < previousEvents.length * 0.5) {
-    warning = `Only ${events.length} event cards were found, compared with ${previousEvents.length} in the previous audit. The page layout may have changed, or part of the page did not load. Please check the page.`;
+    warning = `Only ${events.length} event cards were found, far fewer than usual (about ${previousEvents.length}). Part of the page may not have loaded, or its layout may have changed.`;
   }
 
   return {

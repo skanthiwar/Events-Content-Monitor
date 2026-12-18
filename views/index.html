@@ -308,7 +308,7 @@
           <p class="eyebrow green">AUDIT HISTORY</p>
           <h2 id="historyHeading">Recent Audits</h2>
           <p id="historyIntro" class="muted">
-            Manual and scheduled audits, newest first. Open any audit to see its full report and what changed.
+            Manual and scheduled audits, newest first. Open any audit to see its full report.
           </p>
         </div>
 
@@ -365,14 +365,14 @@
           <strong id="upcomingCount">0</strong>
         </article>
 
-        <article class="stat-card new-stat" title="Event cards that were not in the previous audit">
+        <article class="stat-card new-stat" title="New event cards found on the page, with where they appear">
           <span>New Cards Found</span>
           <strong id="newCardCount">0</strong>
         </article>
 
       </div>
 
-      <!-- Changes since the previous audit -->
+      <!-- Page check warning (only when far fewer cards than usual were found) -->
       <div id="changesPanel" class="changes-panel" hidden></div>
 
       <!-- Event Listing -->
@@ -388,7 +388,7 @@
           <option value="all">All statuses</option>
           <option value="expired">Expired</option>
           <option value="upcoming">Upcoming</option>
-          <option value="changed">Changed since last audit</option>
+          <option value="new">New cards</option>
         </select>
       </div>
 

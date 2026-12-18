@@ -74,21 +74,6 @@ let historyShowAll = false;
 let lastHistoryData = null;
 const HISTORY_INITIAL_COUNT = 2;
 
-const CHANGE_TAG_LABELS = {
-  "new": "New",
-  "newly-expired": "Newly expired",
-  "link-broken": "Link broke",
-  "link-fixed": "Link fixed"
-};
-
-const CHANGE_TYPE_INFO = [
-  { type: "newlyExpired", tag: "newly-expired", label: "Newly expired", tone: "bad" },
-  { type: "linksBroken", tag: "link-broken", label: "Links broke", tone: "bad" },
-  { type: "newEvents", tag: "new", label: "New cards", tone: "good" },
-  { type: "removedEvents", tag: null, label: "Removed cards", tone: "neutral" },
-  { type: "linksFixed", tag: "link-fixed", label: "Links fixed", tone: "good" }
-];
-
 /* General helpers */
 
 /**
@@ -230,8 +215,8 @@ function getChangeTags(event) {
   return Array.isArray(event?.changeTags) ? event.changeTags : [];
 }
 
-function hasChanges(event) {
-  return getChangeTags(event).length > 0;
+function isNewCard(event) {
+  return getChangeTags(event).includes("new");
 }
 
 function hasLinkIssue(event) {
@@ -510,8 +495,8 @@ function ensureResultsToolbarExtras() {
     <button type="button" class="results-filter-pill is-upcoming-pill" data-filter-value="upcoming">
       Upcoming <span class="pill-count" data-pill-count="upcoming">0</span>
     </button>
-    <button type="button" class="results-filter-pill is-changed-pill" data-filter-value="changed">
-      Changed <span class="pill-count" data-pill-count="changed">0</span>
+    <button type="button" class="results-filter-pill is-new-pill" data-filter-value="new">
+      New cards <span class="pill-count" data-pill-count="new">0</span>
     </button>
   `;
 
@@ -558,7 +543,7 @@ function syncResultsFilterUi() {
     all: allCount,
     expired: expiredCount,
     upcoming: upcomingCount,
-    changed: latestResults.filter(hasChanges).length
+    new: latestResults.filter(isNewCard).length
   };
 
   pillsWrap.querySelectorAll("[data-pill-count]").forEach(el => {
@@ -1037,6 +1022,12 @@ function addResultsUiStyles() {
     .results-filter-pill.is-upcoming-pill.is-active {
       background: linear-gradient(135deg, #0D7E50 0%, #075B38 100%);
       border-color: #075B38;
+      color: #FFFFFF;
+    }
+
+    .results-filter-pill.is-new-pill.is-active {
+      background: linear-gradient(135deg, #2A6FBE 0%, #1F5FA8 100%);
+      border-color: #1F5FA8;
       color: #FFFFFF;
     }
 
@@ -2373,8 +2364,8 @@ function renderEvents(animateCards = false) {
         if (!getChangeTags(event).includes(activeChangeTag)) return false;
       } else if (linkIssuesOnly) {
         if (!hasLinkIssue(event)) return false;
-      } else if (filter === "changed") {
-        if (!hasChanges(event)) return false;
+      } else if (filter === "new") {
+        if (!isNewCard(event)) return false;
       } else if (filter !== "all" && normalizedStatus !== filter) {
         return false;
       }
@@ -2408,7 +2399,160 @@ function renderEvents(animateCards = false) {
     return;
   }
 
-  eventList.innerHTML = events.map(({ event, index }, displayIdx) => {
+  renderGroupedEvents(events, animateCards);
+}
+
+/* Event list grouped by page section (folded sections) */
+
+// Open/closed state of each section, kept while filtering and re-rendering.
+const openEventGroups = new Set();
+let eventGroupCards = new Map();
+let eventGroupsAnimate = false;
+
+function titleCaseIfUpper(text) {
+  const value = cleanDisplay(text);
+  if (!value || value !== value.toUpperCase()) return value;
+  return value.toLowerCase().replace(/\b([a-z])/g, letter => letter.toUpperCase());
+}
+
+function splitPageLocation(event) {
+  const location = getActualPageLocation(event);
+  if (!location) return { section: "Other events", sub: "" };
+  const parts = location.split(" / ").map(part => part.trim()).filter(Boolean);
+  return {
+    section: titleCaseIfUpper(parts[0]) || "Other events",
+    sub: parts.slice(1).join(" / ")
+  };
+}
+
+function isEventListNarrowed() {
+  const filter = statusFilter ? statusFilter.value : "all";
+  return Boolean(activeChangeTag || linkIssuesOnly || resultsSearchQuery || filter !== "all");
+}
+
+function groupBadgesHtml(items) {
+  const count = (test) => items.filter(({ event }) => test(event)).length;
+  const isNew = count(isNewCard);
+  const expired = count(event => event.status === "expired");
+  const broken = count(hasLinkIssue);
+  return [
+    isNew ? `<span class="event-group-badge is-new">${isNew} new</span>` : "",
+    expired ? `<span class="event-group-badge is-expired">${expired} expired</span>` : "",
+    broken ? `<span class="event-group-badge is-broken">${broken} broken link${broken === 1 ? "" : "s"}</span>` : ""
+  ].join("");
+}
+
+function renderGroupedEvents(events, animateCards) {
+  eventGroupsAnimate = animateCards;
+  const narrowed = isEventListNarrowed();
+
+  // section -> { items, subs: Map(sub -> items) } in page order
+  const sections = new Map();
+  for (const item of events) {
+    const { section, sub } = splitPageLocation(item.event);
+    if (!sections.has(section)) sections.set(section, { items: [], subs: new Map() });
+    const entry = sections.get(section);
+    entry.items.push(item);
+    if (sub) {
+      if (!entry.subs.has(sub)) entry.subs.set(sub, []);
+      entry.subs.get(sub).push(item);
+    }
+  }
+
+  eventGroupCards = new Map();
+  const groupHtml = (key, label, items, level, innerHtml) => {
+    const open = narrowed || openEventGroups.has(key);
+    return `
+      <details class="event-group level-${level}" data-group-key="${escapeHtml(key)}"${open ? " open" : ""}>
+        <summary>
+          <span class="event-group-chevron" aria-hidden="true"></span>
+          <span class="event-group-name">${escapeHtml(label)}</span>
+          <span class="event-group-count">${items.length} event${items.length === 1 ? "" : "s"}</span>
+          <span class="event-group-badges">${groupBadgesHtml(items)}</span>
+        </summary>
+        <div class="event-group-body">${open ? innerHtml() : ""}</div>
+      </details>`;
+  };
+
+  const sectionHtml = [...sections.entries()].map(([section, entry]) => {
+    const key = `s:${section}`;
+    // Sections split into sub-groups (e.g. one per state) when every card has one.
+    const useSubs = entry.subs.size > 1 && [...entry.subs.values()].reduce((n, list) => n + list.length, 0) === entry.items.length;
+
+    if (!useSubs) {
+      const inner = () => `<div class="event-group-cards">${entry.items.map(buildEventCard).join("")}</div>`;
+      eventGroupCards.set(key, inner);
+      return groupHtml(key, section, entry.items, 1, inner);
+    }
+
+    const inner = () => `<div class="event-subgroups">${[...entry.subs.entries()].map(([sub, items]) => {
+      const subKey = `${key}>${sub}`;
+      const subInner = () => `<div class="event-group-cards">${items.map(buildEventCard).join("")}</div>`;
+      eventGroupCards.set(subKey, subInner);
+      return groupHtml(subKey, sub, items, 2, subInner);
+    }).join("")}</div>`;
+    eventGroupCards.set(key, inner);
+    return groupHtml(key, section, entry.items, 1, inner);
+  }).join("");
+
+  const sectionCount = sections.size;
+  eventList.classList.add("is-grouped");
+  eventList.innerHTML = `
+    <div class="event-groups-bar">
+      <span>${events.length} event${events.length === 1 ? "" : "s"} in ${sectionCount} page section${sectionCount === 1 ? "" : "s"}${narrowed ? " · showing matches" : " · open a section to see its events"}</span>
+      <span class="event-groups-actions">
+        <button type="button" class="event-groups-toggle" data-groups-action="open">Expand all</button>
+        <button type="button" class="event-groups-toggle" data-groups-action="close">Collapse all</button>
+      </span>
+    </div>
+    ${sectionHtml}
+  `;
+}
+
+function fillEventGroup(details) {
+  const body = details.querySelector(":scope > .event-group-body");
+  const build = eventGroupCards.get(details.dataset.groupKey);
+  if (body && build && !body.childElementCount) body.innerHTML = build();
+}
+
+if (eventList) {
+  // Draw a section's cards the first time it is opened, and remember the state.
+  eventList.addEventListener("toggle", event => {
+    const details = event.target;
+    if (!(details instanceof HTMLDetailsElement) || !details.dataset.groupKey) return;
+    // While a filter or search is active every matching section is shown
+    // open; do not remember that as the user's choice.
+    if (isEventListNarrowed()) {
+      if (details.open) fillEventGroup(details);
+      return;
+    }
+    if (details.open) {
+      openEventGroups.add(details.dataset.groupKey);
+      fillEventGroup(details);
+    } else {
+      openEventGroups.delete(details.dataset.groupKey);
+    }
+  }, true);
+
+  eventList.addEventListener("click", event => {
+    const action = event.target.closest("[data-groups-action]");
+    if (!action) return;
+    const open = action.dataset.groupsAction === "open";
+    eventList.querySelectorAll("details.event-group").forEach(details => {
+      if (open) {
+        openEventGroups.add(details.dataset.groupKey);
+        details.open = true;
+        fillEventGroup(details);
+      } else {
+        openEventGroups.delete(details.dataset.groupKey);
+        details.open = false;
+      }
+    });
+  });
+}
+
+function buildEventCard({ event, index }, displayIdx) {
+  const animateCards = eventGroupsAnimate;
     const status = event.status === "expired" ? "expired" : "upcoming";
 
     const title = cleanDisplay(event.title) || "Untitled event";
@@ -2428,7 +2572,7 @@ function renderEvents(animateCards = false) {
           </div>
 
           <div class="event-card-badges">
-            ${getChangeTags(event).map(tag => `<span class="event-change-tag is-${escapeHtml(tag)}">${escapeHtml(CHANGE_TAG_LABELS[tag] || tag)}</span>`).join("")}
+            ${isNewCard(event) ? `<span class="event-change-tag is-new">New card</span>` : ""}
             ${findingsCount > 0 ? `<span class="event-finding-tag">${findingsCount} Finding${findingsCount > 1 ? "s" : ""}</span>` : ""}
             <span class="status ${status}">
               ${escapeHtml(getStatusLabel(status))}
@@ -2488,7 +2632,6 @@ function renderEvents(animateCards = false) {
         </div>
       </article>
     `;
-  }).join("");
 }
 
 /* Link issues tab: one line per broken link, with the reason */
@@ -2718,12 +2861,7 @@ function updateDashboardCounts(data, fallbackUrl = "") {
 
   const newCardEl = document.getElementById("newCardCount");
   if (newCardEl) {
-    const changes = data.changes;
-    if (!changes || changes.firstAudit) {
-      newCardEl.textContent = "—";
-    } else {
-      animateCounterValue(newCardEl, latestResults.filter(event => getChangeTags(event).includes("new")).length);
-    }
+    animateCounterValue(newCardEl, latestResults.filter(isNewCard).length);
   }
 
   if (reviewEl) {
@@ -2915,7 +3053,7 @@ async function openAuditRun(runId, options = { scroll: true }) {
   return data;
 }
 
-/* "Changes since last audit" panel */
+/* Short date helper + page-check warning */
 
 function formatShortDate(value) {
   if (!value) return "";
@@ -2930,155 +3068,39 @@ function formatShortDate(value) {
   });
 }
 
+// Only used to warn when far fewer cards than usual were found (the page
+// may not have loaded fully). Comparison details are not shown.
 function renderChangesPanel(changes) {
   const panel = document.getElementById("changesPanel");
   if (!panel) return;
 
-  if (!changes) {
+  if (!changes?.warning) {
     panel.hidden = true;
     panel.innerHTML = "";
     return;
   }
 
-  const warningHtml = changes.warning
-    ? `<div class="changes-warning" role="alert"><strong>Check the page:</strong> ${escapeHtml(changes.warning)}</div>`
-    : "";
-
-  if (changes.firstAudit) {
-    panel.hidden = false;
-    panel.innerHTML = `
-      <div class="changes-head">
-        <div>
-          <h3>Changes since last audit</h3>
-          <p class="muted">This is the first saved audit of this page. Changes will appear from the next audit.</p>
-        </div>
-      </div>
-      ${warningHtml}
-    `;
-    return;
-  }
-
-  const counts = changes.counts || {};
-  const since = formatShortDate(changes.comparedTo?.scannedAt);
-
-  if (!changes.totalChanges) {
-    panel.hidden = false;
-    panel.innerHTML = `
-      <div class="changes-head">
-        <div>
-          <h3>Changes since last audit</h3>
-          <p class="muted">No changes since the previous audit${since ? ` (${escapeHtml(since)})` : ""}.</p>
-        </div>
-        <span class="changes-total is-clear">No changes</span>
-      </div>
-      ${warningHtml}
-    `;
-    return;
-  }
-
-  const chips = CHANGE_TYPE_INFO.map(info => {
-    const count = Number(counts[info.type]) || 0;
-    const filterable = info.tag && count > 0;
-    return `
-      <button
-        type="button"
-        class="change-chip is-${info.tone}${count === 0 ? " is-empty" : ""}"
-        ${filterable ? `data-change-tag="${info.tag}"` : `data-change-list="${info.type}"`}
-        ${count === 0 ? "disabled" : ""}
-        aria-pressed="false"
-      >
-        <strong>${count}</strong>
-        <span>${escapeHtml(info.label)}</span>
-      </button>
-    `;
-  }).join("");
-
-  const lists = CHANGE_TYPE_INFO
-    .filter(info => (Number(counts[info.type]) || 0) > 0)
-    .map(info => {
-      const items = changes.items?.[info.type] || [];
-      const more = (Number(counts[info.type]) || 0) - items.length;
-      return `
-        <details class="changes-list" data-change-details="${info.type}">
-          <summary>${escapeHtml(info.label)} (${counts[info.type]})</summary>
-          <ul>
-            ${items.map(item => `
-              <li>
-                <strong>${escapeHtml(cleanDisplay(item.title) || "Untitled event")}</strong>
-                <span>${escapeHtml([cleanDisplay(item.date), cleanDisplay(item.pageLocation)].filter(Boolean).join(" · "))}</span>
-              </li>
-            `).join("")}
-          </ul>
-          ${more > 0 ? `<p class="muted">…and ${more} more.</p>` : ""}
-        </details>
-      `;
-    }).join("");
-
   panel.hidden = false;
   panel.innerHTML = `
-    <div class="changes-head">
-      <div>
-        <h3>Changes since last audit</h3>
-        <p class="muted">Compared with the audit of ${escapeHtml(since || "the previous run")}. Click a number to show those events.</p>
-      </div>
-      <span class="changes-total">${changes.totalChanges} change${changes.totalChanges === 1 ? "" : "s"}</span>
-    </div>
-    <div class="change-chips">${chips}</div>
-    ${warningHtml}
-    <div class="changes-lists">${lists}</div>
+    <p class="changes-warning"><strong>Check the page:</strong> ${escapeHtml(changes.warning)}</p>
   `;
 }
 
 function syncChangeChips() {
   syncNewStatCard();
-  document.querySelectorAll("#changesPanel [data-change-tag]").forEach(chip => {
-    const active = chip.dataset.changeTag === activeChangeTag;
-    chip.classList.toggle("is-active", active);
-    chip.setAttribute("aria-pressed", String(active));
-  });
 }
-
-document.getElementById("changesPanel")?.addEventListener("click", event => {
-  const tagChip = event.target.closest("[data-change-tag]");
-  if (tagChip) {
-    const tag = tagChip.dataset.changeTag;
-    activeChangeTag = activeChangeTag === tag ? null : tag;
-    linkIssuesOnly = false;
-    if (statusFilter) statusFilter.value = "all";
-    renderEvents(false);
-    syncChangeChips();
-    if (activeChangeTag) {
-      document.querySelector(".filter-row")?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
-    return;
-  }
-
-  const listChip = event.target.closest("[data-change-list]");
-  if (listChip) {
-    const details = document.querySelector(`[data-change-details="${listChip.dataset.changeList}"]`);
-    if (details) {
-      details.open = true;
-      details.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }
-  }
-});
 
 /* Audit history */
 
-function summarizeRunChanges(run) {
-  const changes = run.changes;
-  if (!changes) return "—";
-  if (changes.firstAudit) return "First audit";
-  if (!changes.totalChanges) return "No change since the previous audit";
+function countRunNewCards(run) {
+  const changes = run?.changes;
+  if (!changes || changes.firstAudit) return 0;
+  return changes.counts?.newEvents ?? (Array.isArray(changes.newCards) ? changes.newCards.length : 0);
+}
 
-  const counts = changes.counts || {};
-  const parts = [];
-  if (counts.newlyExpired) parts.push(`${counts.newlyExpired} newly expired`);
-  if (counts.linksBroken) parts.push(`${counts.linksBroken} link${counts.linksBroken === 1 ? "" : "s"} broke`);
-  if (counts.newEvents) parts.push(`${counts.newEvents} new`);
-  if (counts.removedEvents) parts.push(`${counts.removedEvents} removed`);
-  if (counts.linksFixed) parts.push(`${counts.linksFixed} fixed`);
-  return parts.join(" · ");
+function summarizeRunNewCards(run) {
+  const count = countRunNewCards(run);
+  return count ? `${count} new card${count === 1 ? "" : "s"}` : "No new cards";
 }
 
 function renderHistory(data) {
@@ -3095,7 +3117,7 @@ function renderHistory(data) {
   const intro = document.getElementById("historyIntro");
   if (intro && data.limit) {
     intro.textContent =
-      `The latest ${data.limit} manual and scheduled audits, newest first. Open any audit to see its full report and what changed.`;
+      `The latest ${data.limit} manual and scheduled audits, newest first. Open any audit to see its full report.`;
   }
 
   lastHistoryData = data;
@@ -3113,7 +3135,7 @@ function renderHistory(data) {
       <span>Type</span>
       <span>Events</span>
       <span>Expired</span>
-      <span>Changes</span>
+      <span>New cards</span>
       <span></span>
     </div>
     ${runs.map(run => `
@@ -3125,7 +3147,7 @@ function renderHistory(data) {
         <span><span class="history-kind is-${run.kind === "scheduled" ? "scheduled" : "manual"}">${run.kind === "scheduled" ? "Scheduled" : "Manual"}</span></span>
         <span class="history-num" data-label="Events">${run.total}</span>
         <span class="history-num${run.expired > 0 ? " is-bad" : ""}" data-label="Expired">${run.expired}</span>
-        <span class="history-changes" data-label="Changes">${escapeHtml(summarizeRunChanges(run))}${run.changes?.warning ? ` <span class="history-warning" title="${escapeHtml(run.changes.warning)}">Check page</span>` : ""}</span>
+        <span class="history-changes${countRunNewCards(run) ? " has-new" : ""}" data-label="New cards">${escapeHtml(summarizeRunNewCards(run))}${run.changes?.warning ? ` <span class="history-warning" title="${escapeHtml(run.changes.warning)}">Check page</span>` : ""}</span>
         <span class="history-action">
           <button type="button" class="secondary-button history-open" data-run-id="${run.id}">View</button>
         </span>
@@ -3165,15 +3187,12 @@ function renderLastAuditCard(runs) {
   }
 
   const changes = last.changes;
-  const firstAudit = !changes || changes.firstAudit;
   const newCards = Array.isArray(changes?.newCards) ? changes.newCards : [];
-  const newCount = firstAudit ? null : (changes.counts?.newEvents ?? newCards.length);
+  const newCount = countRunNewCards(last);
   const shownNew = newCards.slice(0, 3);
   const moreNew = (newCount || 0) - shownNew.length;
 
-  const newCardsHtml = firstAudit
-    ? `<p class="last-audit-note">First audit of this page. New cards will be shown from the next audit.</p>`
-    : newCount
+  const newCardsHtml = newCount
       ? `
         <div class="last-audit-new">
           <p class="last-audit-new-title">New cards found</p>
@@ -3187,7 +3206,7 @@ function renderLastAuditCard(runs) {
           </ul>
           ${moreNew > 0 ? `<p class="last-audit-more">+ ${moreNew} more in the report</p>` : ""}
         </div>`
-      : `<p class="last-audit-note">No new cards since the previous audit.</p>`;
+      : `<p class="last-audit-note">No new cards found in this audit.</p>`;
 
   card.hidden = false;
   card.innerHTML = `
@@ -3201,9 +3220,8 @@ function renderLastAuditCard(runs) {
     <div class="last-audit-stats">
       <span><strong>${last.total}</strong> events</span>
       <span class="${last.expired > 0 ? "is-bad" : ""}"><strong>${last.expired}</strong> expired</span>
-      <span class="is-new"><strong>${newCount === null ? "—" : newCount}</strong> new cards</span>
+      <span class="is-new"><strong>${newCount}</strong> new card${newCount === 1 ? "" : "s"}</span>
     </div>
-    <p class="last-audit-changes"><span>Changes:</span> ${escapeHtml(summarizeRunChanges(last))}</p>
     ${newCardsHtml}
   `;
 }
@@ -3413,9 +3431,7 @@ scanButton?.addEventListener("click", async () => {
 function syncNewStatCard() {
   const card = document.querySelector(".stat-card.new-stat");
   if (!card) return;
-  const changes = currentAuditData?.changes;
-  const firstAudit = !changes || changes.firstAudit;
-  const count = firstAudit ? 0 : latestResults.filter(event => getChangeTags(event).includes("new")).length;
+  const count = latestResults.filter(isNewCard).length;
   const active = activeChangeTag === "new";
 
   card.classList.toggle("is-clickable", count > 0);
@@ -3427,11 +3443,9 @@ function syncNewStatCard() {
     hint.className = "stat-hint";
     card.appendChild(hint);
   }
-  hint.textContent = firstAudit
-    ? "First audit: nothing to compare yet"
-    : count > 0
-      ? (active ? "Show all events ✕" : "View new cards →")
-      : "No new cards since last audit";
+  hint.textContent = count > 0
+    ? (active ? "Show all events ✕" : "View new cards and where they are →")
+    : "No new cards found";
 
   if (count > 0) {
     card.setAttribute("role", "button");
@@ -4005,6 +4019,51 @@ window.addEventListener("pageshow", event => {
         window.scrollBy({ top: event.deltaY * unit, left: 0 });
       }
     }, { passive: false });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", attach);
+  } else {
+    attach();
+  }
+})();
+
+/* "Back to top" button for the long results list */
+(function enableBackToTop() {
+  function attach() {
+    if (document.getElementById("backToTopButton")) return;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.id = "backToTopButton";
+    button.className = "back-to-top";
+    button.setAttribute("aria-label", "Back to the top of the results");
+    button.innerHTML = `<span aria-hidden="true">↑</span> Back to top`;
+    document.body.appendChild(button);
+
+    const target = () => document.getElementById("resultsSection") || document.querySelector(".results-section");
+
+    let ticking = false;
+    const update = () => {
+      ticking = false;
+      const section = target();
+      const visible = Boolean(section && !section.hidden && section.offsetParent !== null);
+      const top = visible ? section.getBoundingClientRect().top + window.scrollY : 0;
+      button.classList.toggle("is-visible", visible && window.scrollY > top + 500);
+    };
+    window.addEventListener("scroll", () => {
+      if (!ticking) {
+        ticking = true;
+        requestAnimationFrame(update);
+      }
+    }, { passive: true });
+    window.addEventListener("resize", update);
+
+    button.addEventListener("click", () => {
+      const section = target();
+      if (section) section.scrollIntoView({ behavior: "smooth", block: "start" });
+      else window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+    update();
   }
 
   if (document.readyState === "loading") {
