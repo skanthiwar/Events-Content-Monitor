@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin Dashboard | Events Content Monitor</title>
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/festive.css" />
+  <link rel="stylesheet" href="/dark.css" />
+  <link rel="stylesheet" href="/admin.css" />
+  <script src="/festive.js"></script>
+  <link rel="icon" type="image/gif" href="/assets/SP-Logo-Secondary.gif" />
+</head>
+
+<body class="admin-page">
+  <main class="app-shell">
+
+    <header class="topbar">
+      <div class="brand-mark">
+        <img src="/assets/standard-process-logo.png" alt="Standard Process logo" class="brand-logo-img" />
+      </div>
+
+      <div class="brand-content">
+        <p class="eyebrow">STANDARD PROCESS</p>
+        <h1>Events Content Monitor</h1>
+      </div>
+
+      <div class="header-actions">
+        <a class="header-signout admin-back-link" href="/">← Dashboard</a>
+        <button id="adminLockButton" class="header-signout" type="button" hidden>Lock admin</button>
+      </div>
+    </header>
+
+    <!-- Locked: ask for the admin password -->
+    <section id="adminLock" class="admin-panel admin-lock" hidden>
+      <p class="eyebrow green">ADMIN</p>
+      <h2>Admin Dashboard</h2>
+      <p class="muted" id="adminLockIntro">Enter the admin password to see audit activity, schedules and downloads.</p>
+      <form id="adminLoginForm" class="admin-login-form" novalidate>
+        <label class="admin-label" for="adminPassword">Admin password</label>
+        <div class="admin-login-row">
+          <input id="adminPassword" type="password" autocomplete="current-password" required />
+          <button id="adminUnlockButton" class="admin-primary" type="submit">Unlock</button>
+        </div>
+        <p id="adminLoginMessage" class="admin-message" role="alert"></p>
+      </form>
+    </section>
+
+    <!-- Unlocked -->
+    <section id="adminContent" class="admin-content" hidden>
+      <div class="admin-panel admin-head">
+        <div>
+          <p class="eyebrow green">ADMIN</p>
+          <h2>Admin Dashboard</h2>
+          <p class="muted" id="adminSince"></p>
+        </div>
+        <div class="admin-head-actions">
+          <button id="adminRefreshButton" class="secondary-button" type="button">Refresh</button>
+          <button id="adminPrintButton" class="secondary-button" type="button">Print</button>
+        </div>
+      </div>
+
+      <div class="admin-panel">
+        <div class="admin-section-head">
+          <h3>Activity</h3>
+          <div class="admin-pills" id="periodPills" role="group" aria-label="Period">
+            <button type="button" data-period="today">Today</button>
+            <button type="button" data-period="week">This week</button>
+            <button type="button" data-period="month" class="is-active">This month</button>
+            <button type="button" data-period="year">This year</button>
+            <button type="button" data-period="all">All time</button>
+          </div>
+        </div>
+        <div class="admin-tiles" id="adminTiles"></div>
+      </div>
+
+      <div class="admin-panel">
+        <div class="admin-section-head">
+          <h3>Audits over time</h3>
+          <div class="admin-pills" id="unitPills" role="group" aria-label="Chart period">
+            <button type="button" data-unit="day" class="is-active">Days</button>
+            <button type="button" data-unit="week">Weeks</button>
+            <button type="button" data-unit="month">Months</button>
+            <button type="button" data-unit="year">Years</button>
+          </div>
+        </div>
+        <div class="admin-legend" aria-hidden="true">
+          <span><i class="sw sw-manual"></i>Manual</span>
+          <span><i class="sw sw-scheduled"></i>Scheduled</span>
+        </div>
+        <div class="admin-chart" id="auditChart"></div>
+        <details class="admin-table-toggle">
+          <summary>Show as table</summary>
+          <div id="auditTable"></div>
+        </details>
+      </div>
+
+      <div class="admin-grid-2">
+        <div class="admin-panel">
+          <div class="admin-section-head">
+            <h3>Report downloads</h3>
+            <span class="muted admin-unit-note" id="downloadsUnitNote"></span>
+          </div>
+          <div class="admin-chart admin-chart-small" id="downloadChart"></div>
+          <div id="downloadFormats" class="admin-formats"></div>
+        </div>
+
+        <div class="admin-panel">
+          <div class="admin-section-head">
+            <h3>Scheduled audits</h3>
+            <span class="muted admin-unit-note" id="schedulePeriodNote"></span>
+          </div>
+          <div id="scheduleBox"></div>
+        </div>
+      </div>
+
+      <div class="admin-panel">
+        <div class="admin-section-head">
+          <h3>Website status over time</h3>
+          <span class="muted admin-unit-note">Numbers from the last audit in each period</span>
+        </div>
+        <div id="findingsTable"></div>
+      </div>
+
+      <div class="admin-panel">
+        <div class="admin-section-head">
+          <h3>Recent activity</h3>
+          <span class="muted admin-unit-note">Latest 50 events</span>
+        </div>
+        <ol class="admin-activity" id="recentList"></ol>
+      </div>
+    </section>
+
+    <div id="adminTooltip" class="admin-tooltip" role="tooltip" hidden></div>
+  </main>
+
+  <script src="/admin.js"></script>
+</body>
+</html>

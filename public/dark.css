@@ -600,3 +600,15 @@ html[data-theme="dark"] .auth .hint.caps { color: var(--dm-amber) !important; }
 html[data-theme="dark"] .auth .hint.error { color: var(--dm-red) !important; }
 html[data-theme="dark"] .auth .card-foot { border-color: var(--dm-line) !important; }
 html[data-theme="dark"] .auth .submit { background: linear-gradient(135deg, #12865A 0%, #0B6343 100%) !important; }
+
+/* Header links styled like the header buttons (Admin, ← Dashboard) */
+.topbar a.header-signout {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+html[data-theme="dark"] .header-signout:hover {
+  color: #084726 !important;
+}

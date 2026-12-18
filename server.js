@@ -375,6 +375,18 @@ async function initSupabaseSchema() {
 
     CREATE INDEX IF NOT EXISTS idx_audit_runs_page_created
     ON audit_runs(page_url, created_at DESC);
+
+    -- Permanent activity log for the admin dashboard (audit history above
+    -- keeps only the latest audits; this keeps one small row per event).
+    CREATE TABLE IF NOT EXISTS activity_log (
+      id BIGSERIAL PRIMARY KEY,
+      at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      event TEXT NOT NULL,
+      data JSONB
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_activity_log_at
+    ON activity_log(at);
   `);
   supabaseSchemaReady = true;
 }
@@ -479,6 +491,16 @@ if (!IS_VERCEL) {
 
       CREATE INDEX IF NOT EXISTS idx_audit_runs_page_created
       ON audit_runs(page_url, created_at);
+
+      CREATE TABLE IF NOT EXISTS activity_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        at TEXT NOT NULL,
+        event TEXT NOT NULL,
+        data TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_activity_log_at
+      ON activity_log(at);
     `);
 
     saveScreenshotStatement = db.prepare(`
@@ -1836,13 +1858,21 @@ app.post("/api/scan", async (req, res) => {
     });
   }
 
+  const scanStartedMs = Date.now();
   try {
     const results = await scanPage(pageUrl);
     await recordAuditRun("manual", results);
+    await logActivity("audit", auditLogData("manual", "completed", results, scanStartedMs));
 
     return res.json(results);
   } catch (error) {
     console.error("Manual scan failed:", error);
+    await logActivity("audit", {
+      kind: "manual",
+      status: "failed",
+      durationMs: Date.now() - scanStartedMs,
+      error: String(error.message || "").slice(0, 300)
+    });
 
     return res.status(500).json({
       error: `The page could not be scanned: ${error.message}`,
@@ -3924,10 +3954,15 @@ async function runScheduledScan(schedule = savedSchedule, meta = {}) {
   let scanSummary = null;
 
   let scanFinished = false;
+  const scanStartedMs = Date.now();
+  let scanResults = null;
+  let scanDurationMs = null;
 
   try {
     const results = await scanPage(schedule.url);
     scanFinished = true;
+    scanDurationMs = Date.now() - scanStartedMs;
+    scanResults = results;
     await recordAuditRun("scheduled", results);
     scanSummary = {
       total: results.total,
@@ -3970,6 +4005,14 @@ async function runScheduledScan(schedule = savedSchedule, meta = {}) {
     console.log(
       `Scheduled scan completed. ${results.total} cards scanned. Report sent to ${recipients.join(", ")}.`
     );
+
+    await logActivity("audit", {
+      ...auditLogData("scheduled", "completed", results, scanStartedMs, scanDurationMs),
+      scheduledFor: meta.occurrence || null,
+      trigger: meta.trigger || "cron",
+      emailStatus: "sent",
+      emailsSent: recipients.length
+    });
   } catch (error) {
     // The page could not be read: tell the recipients instead of sending a
     // report with wrong (empty) numbers, or nothing at all.
@@ -4000,6 +4043,28 @@ async function runScheduledScan(schedule = savedSchedule, meta = {}) {
       "Scheduled scan failed:",
       error.message
     );
+
+    // The audit itself finished but the email failed: log the audit as
+    // completed with a failed email. Otherwise the audit failed.
+    await logActivity("audit", scanFinished && scanResults
+      ? {
+          ...auditLogData("scheduled", "completed", scanResults, scanStartedMs, scanDurationMs),
+          scheduledFor: meta.occurrence || null,
+          trigger: meta.trigger || "cron",
+          emailStatus: "failed",
+          emailsSent: 0,
+          error: String(error.message || "").slice(0, 300)
+        }
+      : {
+          kind: "scheduled",
+          status: "failed",
+          scheduledFor: meta.occurrence || null,
+          trigger: meta.trigger || "cron",
+          durationMs: Date.now() - scanStartedMs,
+          emailStatus: failureRecipients.length ? "failure-notice" : "none",
+          emailsSent: failureRecipients.length,
+          error: String(error.message || "").slice(0, 300)
+        });
   } finally {
     scheduledScanRunning = false;
   }
@@ -4416,6 +4481,7 @@ app.get("/api/history/:id/export", async (req, res) => {
       });
     }
     const file = await buildReportFile(run, req.query.format, { timezone: readExportTimezone(req.query.tz) });
+    await logActivity("download", { format: normalizeReportFormat(req.query.format) || "xlsx-tabs", runId: id, kind: run.kind || null });
     return sendReportFile(res, file);
   } catch (error) {
     console.error("Failed to export audit:", error.message);
@@ -4431,6 +4497,7 @@ app.post("/api/export", async (req, res) => {
   }
   try {
     const file = await buildReportFile(results, req.body.format, { timezone: readExportTimezone(req.body.tz) });
+    await logActivity("download", { format: normalizeReportFormat(req.body.format) || "xlsx-tabs", runId: results.runId || null, kind: results.kind || null });
     return sendReportFile(res, file);
   } catch (error) {
     console.error("Failed to export results:", error.message);
@@ -4530,6 +4597,17 @@ app.post("/api/schedule", async (req, res) => {
       ? " Note: CRON_SECRET is not set, so the scheduled trigger cannot run yet."
       : "";
 
+    await logActivity("schedule", {
+      action: "saved",
+      frequency: settings.frequency,
+      dayOfWeek: settings.dayOfWeek,
+      dayOfMonth: settings.dayOfMonth,
+      time: settings.time,
+      timezone: settings.timezone,
+      format: settings.format,
+      recipients: settings.emails.length
+    });
+
     return res.json({
       success: true,
       running: await isScheduledScanRunning(),
@@ -4574,11 +4652,461 @@ app.delete("/api/schedule", async (req, res) => {
     fs.unlinkSync(SCHEDULE_FILE);
   }
 
+  await logActivity("schedule", { action: "disabled" });
+
   return res.json({
     success: true,
     running: await isScheduledScanRunning(),
     message: "Scheduled scanning has been disabled."
   });
+});
+
+/* =========================================================
+   ACTIVITY LOG (for the admin dashboard)
+   One small row per audit, schedule change and report download. Unlike
+   the audit history (latest audits only), these rows are kept, so the
+   admin dashboard can count per day, week, month and year. Writing a
+   row never stops an audit, email or download if it fails.
+========================================================= */
+
+const ADMIN_TZ = process.env.SCHEDULE_TIMEZONE || "Asia/Kolkata";
+
+function auditLogData(kind, status, results, startedMs, durationMs) {
+  const events = Array.isArray(results?.events) ? results.events : [];
+  return {
+    kind,
+    status,
+    runId: results?.runId ?? null,
+    durationMs: durationMs ?? (startedMs ? Date.now() - startedMs : null),
+    total: results?.total ?? events.length,
+    expired: results?.expired ?? 0,
+    upcoming: results?.upcoming ?? 0,
+    newCards: results?.changes?.counts?.newEvents ?? events.filter(e => Array.isArray(e.changeTags) && e.changeTags.includes("new")).length,
+    endingSoon: results?.endingSoon ?? events.filter(e => e.endingSoon).length,
+    linkIssues: results?.linkIssues ?? 0
+  };
+}
+
+let activityBackfillPromise = null;
+
+async function insertActivityRow(event, data, atIso) {
+  const at = atIso || new Date().toISOString();
+  if (pgPool) {
+    await initSupabaseSchema();
+    await dbQuery(`INSERT INTO activity_log (at, event, data) VALUES ($1, $2, $3::jsonb)`, [at, event, JSON.stringify(data || {})]);
+    return;
+  }
+  if (db) {
+    db.prepare(`INSERT INTO activity_log (at, event, data) VALUES (?, ?, ?)`).run(at, event, JSON.stringify(data || {}));
+  }
+}
+
+// The first time the log is used, copy in the audits still in the history,
+// so the counts do not start from zero. Runs once per database.
+async function ensureActivityBackfill() {
+  if (!pgPool && !db) return;
+  if (!activityBackfillPromise) {
+    activityBackfillPromise = (async () => {
+      let rows = [];
+      if (pgPool) {
+        await initSupabaseSchema();
+        const claim = await dbQuery(
+          `INSERT INTO monitor_state (state_key, payload, updated_at)
+           VALUES ('activity_log_started', $1::jsonb, NOW())
+           ON CONFLICT (state_key) DO NOTHING
+           RETURNING state_key`,
+          [JSON.stringify({ startedAt: new Date().toISOString() })]
+        );
+        if (!claim.rowCount) return;
+        rows = (await dbQuery(
+          `SELECT id, created_at, kind, total, expired, upcoming, link_issues, changes,
+                  results->'endingSoon' AS ending_soon
+           FROM audit_runs ORDER BY id`
+        )).rows;
+      } else {
+        const started = db.prepare(`SELECT 1 FROM activity_log WHERE event = 'system' LIMIT 1`).get();
+        if (started) return;
+        rows = db.prepare(
+          `SELECT id, created_at, kind, total, expired, upcoming, link_issues, changes,
+                  json_extract(results, '$.endingSoon') AS ending_soon
+           FROM audit_runs ORDER BY id`
+        ).all();
+      }
+
+      for (const row of rows) {
+        let changes = row.changes;
+        if (typeof changes === "string") {
+          try { changes = JSON.parse(changes); } catch { changes = null; }
+        }
+        const at = new Date(row.created_at).toISOString();
+        await insertActivityRow("audit", {
+          kind: row.kind,
+          status: "completed",
+          runId: Number(row.id),
+          durationMs: null,
+          total: Number(row.total) || 0,
+          expired: Number(row.expired) || 0,
+          upcoming: Number(row.upcoming) || 0,
+          newCards: Number(changes?.counts?.newEvents) || 0,
+          endingSoon: row.ending_soon == null ? null : Number(row.ending_soon),
+          linkIssues: Number(row.link_issues) || 0,
+          backfilled: true
+        }, at);
+      }
+      await insertActivityRow("system", { action: "log-started", backfilled: rows.length });
+    })().catch(error => {
+      activityBackfillPromise = null;
+      console.error("Activity log backfill failed:", error.message);
+    });
+  }
+  await activityBackfillPromise;
+}
+
+async function logActivity(event, data) {
+  try {
+    await ensureActivityBackfill();
+    await insertActivityRow(event, data);
+  } catch (error) {
+    console.error(`Could not write the activity log (${event}):`, error.message);
+  }
+}
+
+async function loadActivityRows() {
+  await ensureActivityBackfill();
+  let rows = [];
+  if (pgPool) {
+    const res = await dbQuery(`SELECT id, at, event, data FROM activity_log ORDER BY at, id`);
+    rows = res.rows.map(row => ({ id: Number(row.id), at: new Date(row.at).toISOString(), event: row.event, data: row.data || {} }));
+  } else if (db) {
+    rows = db.prepare(`SELECT id, at, event, data FROM activity_log ORDER BY at, id`).all().map(row => {
+      let data = {};
+      try { data = JSON.parse(row.data || "{}"); } catch {}
+      return { id: Number(row.id), at: row.at, event: row.event, data };
+    });
+  }
+
+  // The one-time copy of old history can pick up the very audit whose own
+  // log entry started the copy. Count each audit run only once.
+  const liveRunIds = new Set(
+    rows
+      .filter(row => row.event === "audit" && !row.data?.backfilled && row.data?.runId != null)
+      .map(row => String(row.data.runId))
+  );
+  return rows.filter(row =>
+    !(row.event === "audit" && row.data?.backfilled && liveRunIds.has(String(row.data.runId)))
+  );
+}
+
+/* ---------- Admin password (separate from the team password) ---------- */
+
+const ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || "");
+const ADMIN_ENABLED = ADMIN_PASSWORD.length > 0;
+const ADMIN_COOKIE = "ecm_admin";
+const ADMIN_TTL_MS = Math.max(1, Number(process.env.ADMIN_SESSION_HOURS || 12)) * 60 * 60 * 1000;
+const ADMIN_KEY = crypto
+  .createHash("sha256")
+  .update(`ecm-admin|${ADMIN_PASSWORD}|${process.env.SESSION_SECRET || process.env.CRON_SECRET || ""}`)
+  .digest();
+
+function signAdmin(expiresAt) {
+  return `${expiresAt}.${crypto.createHmac("sha256", ADMIN_KEY).update(String(expiresAt)).digest("base64url")}`;
+}
+
+function hasAdminSession(req) {
+  if (!ADMIN_ENABLED || !hasValidSession(req)) return false;
+  const [expiresRaw, signature] = readCookie(req, ADMIN_COOKIE).split(".");
+  const expiresAt = Number(expiresRaw);
+  if (!signature || !Number.isFinite(expiresAt) || expiresAt < Date.now()) return false;
+  const expected = Buffer.from(signAdmin(expiresAt).split(".")[1]);
+  const given = Buffer.from(signature);
+  return given.length === expected.length && crypto.timingSafeEqual(given, expected);
+}
+
+function setAdminCookie(req, res, value, maxAgeMs) {
+  const parts = [
+    `${ADMIN_COOKIE}=${encodeURIComponent(value)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Strict",
+    `Max-Age=${Math.max(0, Math.floor(maxAgeMs / 1000))}`
+  ];
+  if (isSecureRequest(req)) parts.push("Secure");
+  res.append("Set-Cookie", parts.join("; "));
+}
+
+app.get("/api/admin/session", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json({ enabled: ADMIN_ENABLED, unlocked: hasAdminSession(req) });
+});
+
+app.post("/api/admin/login", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (!ADMIN_ENABLED) {
+    return res.status(503).json({ error: "The admin dashboard is turned off. Set ADMIN_PASSWORD to turn it on." });
+  }
+
+  const key = `admin:${getClientIp(req)}`;
+  const now = Date.now();
+  let attempts = loginAttempts.get(key);
+  if (!attempts || attempts.resetAt < now) {
+    attempts = { count: 0, resetAt: now + LOGIN_WINDOW_MS };
+    loginAttempts.set(key, attempts);
+  }
+  if (attempts.count >= LOGIN_MAX_ATTEMPTS) {
+    return res.status(429).json({ error: "Too many attempts. Please wait 15 minutes and try again." });
+  }
+
+  const given = crypto.createHash("sha256").update(String(req.body?.password || "")).digest();
+  const expected = crypto.createHash("sha256").update(ADMIN_PASSWORD).digest();
+  if (!crypto.timingSafeEqual(given, expected)) {
+    attempts.count += 1;
+    return res.status(403).json({ error: "Incorrect admin password." });
+  }
+
+  loginAttempts.delete(key);
+  setAdminCookie(req, res, signAdmin(now + ADMIN_TTL_MS), ADMIN_TTL_MS);
+  return res.json({ success: true });
+});
+
+app.post("/api/admin/logout", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  setAdminCookie(req, res, "", 0);
+  res.json({ success: true });
+});
+
+/* ---------- Admin statistics ---------- */
+
+function bucketKey(dt, unit) {
+  if (unit === "day") return dt.toISODate();
+  if (unit === "week") return dt.startOf("week").toISODate();
+  if (unit === "month") return dt.toFormat("yyyy-MM");
+  return dt.toFormat("yyyy");
+}
+
+function bucketLabel(start, unit) {
+  if (unit === "day") return start.toFormat("d LLL");
+  if (unit === "week") return `${start.toFormat("d LLL")}`;
+  if (unit === "month") return start.toFormat("LLL yyyy");
+  return start.toFormat("yyyy");
+}
+
+function emptyCounts() {
+  return {
+    audits: 0, manual: 0, scheduled: 0, completed: 0, failed: 0,
+    emailsSent: 0, emailFailures: 0, downloads: 0,
+    downloadsByFormat: {}, durationTotalMs: 0, durationCount: 0
+  };
+}
+
+function addToCounts(counts, row) {
+  const d = row.data || {};
+  if (row.event === "audit") {
+    counts.audits += 1;
+    if (d.kind === "scheduled") counts.scheduled += 1; else counts.manual += 1;
+    if (d.status === "failed") counts.failed += 1; else counts.completed += 1;
+    if (d.emailStatus === "sent" || d.emailStatus === "failure-notice") counts.emailsSent += Number(d.emailsSent) || 0;
+    if (d.emailStatus === "failed") counts.emailFailures += 1;
+    if (d.status !== "failed" && Number(d.durationMs) > 0) {
+      counts.durationTotalMs += Number(d.durationMs);
+      counts.durationCount += 1;
+    }
+  } else if (row.event === "download") {
+    counts.downloads += 1;
+    const format = d.format || "xlsx-tabs";
+    counts.downloadsByFormat[format] = (counts.downloadsByFormat[format] || 0) + 1;
+  }
+}
+
+function finishCounts(counts) {
+  const { durationTotalMs, durationCount, ...rest } = counts;
+  return { ...rest, avgDurationSec: durationCount ? Math.round(durationTotalMs / durationCount / 1000) : null };
+}
+
+function findingsOf(row) {
+  const d = row.data || {};
+  return {
+    at: row.at,
+    runId: d.runId ?? null,
+    kind: d.kind,
+    total: d.total ?? null,
+    expired: d.expired ?? null,
+    newCards: d.newCards ?? null,
+    endingSoon: d.endingSoon ?? null,
+    linkIssues: d.linkIssues ?? null
+  };
+}
+
+// Scheduled times that were due, and which of them ran.
+function computeScheduleRuns(rows, currentSchedule, now) {
+  const scheduleRows = rows.filter(r => r.event === "schedule");
+  const timeline = [];
+  if (!scheduleRows.length && currentSchedule) {
+    const firstAt = rows.length ? rows[0].at : now.toISO();
+    const savedAt = currentSchedule.savedAt && currentSchedule.savedAt > firstAt ? currentSchedule.savedAt : firstAt;
+    timeline.push({ at: savedAt, settings: currentSchedule });
+  }
+  for (const row of scheduleRows) {
+    timeline.push({ at: row.at, settings: row.data.action === "saved" ? row.data : null });
+  }
+
+  const scheduledAudits = rows.filter(r => r.event === "audit" && r.data.kind === "scheduled");
+  // A time in the last 15 minutes that has not run yet may still be running:
+  // it is left out instead of being counted as missed.
+  const graceStart = now.minus({ minutes: 15 }).toMillis();
+  const occurrences = [];
+
+  timeline.forEach((entry, index) => {
+    if (!entry.settings) return;
+    const from = DateTime.fromISO(entry.at);
+    const until = index + 1 < timeline.length ? DateTime.fromISO(timeline[index + 1].at) : now;
+    const end = until < now ? until : now;
+    let cursor = from;
+    for (let i = 0; i < 2000; i++) {
+      const next = getNextOccurrence(entry.settings, cursor);
+      if (!next || next > end) break;
+      occurrences.push(next.toUTC());
+      cursor = next;
+    }
+  });
+
+  return occurrences.map(occ => {
+    const ms = occ.toMillis();
+    const match = scheduledAudits.find(r => {
+      const forMs = r.data.scheduledFor ? Date.parse(r.data.scheduledFor) : NaN;
+      if (Number.isFinite(forMs)) return Math.abs(forMs - ms) < 60 * 1000;
+      const atMs = Date.parse(r.at);
+      return atMs >= ms - 60 * 1000 && atMs <= ms + 30 * 60 * 1000;
+    });
+    if (!match && ms > graceStart) return null; // may still be running
+    return {
+      at: occ.toISO(),
+      status: !match ? "missed" : match.data.status === "failed" ? "failed" : "ran"
+    };
+  }).filter(Boolean);
+}
+
+async function buildAdminStats() {
+  const rows = await loadActivityRows();
+  const now = DateTime.now().setZone(ADMIN_TZ);
+  const zoned = row => DateTime.fromISO(row.at).setZone(ADMIN_TZ);
+
+  const periodStarts = {
+    today: now.startOf("day"),
+    week: now.startOf("week"),
+    month: now.startOf("month"),
+    year: now.startOf("year"),
+    all: null
+  };
+
+  const periods = {};
+  for (const [name, start] of Object.entries(periodStarts)) {
+    const counts = emptyCounts();
+    for (const row of rows) {
+      if (!start || zoned(row) >= start) addToCounts(counts, row);
+    }
+    periods[name] = finishCounts(counts);
+  }
+
+  const firstAt = rows.length ? zoned(rows[0]) : now;
+  const seriesSpec = {
+    day: { unit: "day", count: 30 },
+    week: { unit: "week", count: 12 },
+    month: { unit: "month", count: 12 },
+    year: { unit: "year", count: Math.max(1, now.year - firstAt.year + 1) }
+  };
+
+  const series = {};
+  for (const [name, spec] of Object.entries(seriesSpec)) {
+    const unitStart = now.startOf(spec.unit);
+    const buckets = [];
+    const byKey = new Map();
+    for (let i = spec.count - 1; i >= 0; i--) {
+      const start = unitStart.minus({ [`${spec.unit}s`]: i });
+      const bucket = { key: bucketKey(start, spec.unit), label: bucketLabel(start, spec.unit), start: start.toISO(), counts: emptyCounts(), latest: null };
+      buckets.push(bucket);
+      byKey.set(bucket.key, bucket);
+    }
+    for (const row of rows) {
+      const bucket = byKey.get(bucketKey(zoned(row), spec.unit));
+      if (!bucket) continue;
+      addToCounts(bucket.counts, row);
+      if (row.event === "audit" && row.data.status !== "failed") bucket.latest = findingsOf(row);
+    }
+    series[name] = buckets.map(b => ({ key: b.key, label: b.label, start: b.start, ...finishCounts(b.counts), latest: b.latest }));
+  }
+
+  let currentSchedule = null;
+  try {
+    currentSchedule = await loadSavedSchedule();
+  } catch {}
+
+  const runs = computeScheduleRuns(rows, currentSchedule, now);
+  const scheduleCounts = {};
+  for (const [name, start] of Object.entries(periodStarts)) {
+    const inPeriod = runs.filter(r => !start || DateTime.fromISO(r.at).setZone(ADMIN_TZ) >= start);
+    scheduleCounts[name] = {
+      due: inPeriod.length,
+      ran: inPeriod.filter(r => r.status === "ran").length,
+      failed: inPeriod.filter(r => r.status === "failed").length,
+      missed: inPeriod.filter(r => r.status === "missed").length
+    };
+  }
+
+  const lastAudit = [...rows].reverse().find(r => r.event === "audit" && r.data.status !== "failed");
+
+  return {
+    generatedAt: new Date().toISOString(),
+    timezone: ADMIN_TZ,
+    logStartedAt: rows.length ? rows[0].at : null,
+    periods,
+    series,
+    latest: lastAudit ? findingsOf(lastAudit) : null,
+    schedule: {
+      current: currentSchedule
+        ? {
+            summary: formatScheduleCadence(currentSchedule),
+            frequency: currentSchedule.frequency,
+            time: currentSchedule.time,
+            timezone: currentSchedule.timezone,
+            format: currentSchedule.format,
+            recipients: Array.isArray(currentSchedule.emails) ? currentSchedule.emails.length : parseEmailList(currentSchedule.email).valid.length,
+            savedAt: currentSchedule.savedAt || null,
+            nextRunAt: getNextRunIso(currentSchedule)
+          }
+        : null,
+      counts: scheduleCounts,
+      missed: runs.filter(r => r.status !== "ran").slice(-10).reverse()
+    },
+    recent: rows.filter(r => r.event !== "system").slice(-50).reverse().map(r => ({ at: r.at, event: r.event, data: r.data }))
+  };
+}
+
+app.get("/api/admin/stats", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (!ADMIN_ENABLED) {
+    return res.status(503).json({ error: "The admin dashboard is turned off. Set ADMIN_PASSWORD to turn it on." });
+  }
+  if (!hasAdminSession(req)) {
+    return res.status(403).json({ error: "Admin password required.", adminRequired: true });
+  }
+  if (!isHistoryAvailable()) {
+    return res.status(503).json({ error: "No database is connected, so there is no activity to show." });
+  }
+  try {
+    return res.json(await buildAdminStats());
+  } catch (error) {
+    console.error("Admin stats failed:", error.message);
+    return res.status(500).json({ error: `The admin statistics could not be loaded: ${error.message}` });
+  }
+});
+
+// The admin page itself (needs the normal sign-in; the data needs the admin password).
+app.get(["/admin", "/admin.html"], (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (!hasValidSession(req)) {
+    return res.redirect(302, `/login?next=${encodeURIComponent("/admin")}`);
+  }
+  return res.sendFile(path.join(__dirname, "views", "admin.html"));
 });
 
 /* =========================================================
