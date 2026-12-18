@@ -1804,7 +1804,7 @@ async function scanPage(pageUrl) {
 
   console.log("Scan finished:", JSON.stringify(diagnostics));
 
-  return {
+  return withEndingSoon({
     pageUrl,
     scannedAt: new Date(scanStartedAt).toISOString(),
     total: results.length,
@@ -1812,7 +1812,7 @@ async function scanPage(pageUrl) {
     upcoming: results.filter(x => x.status === "upcoming").length,
     diagnostics,
     events: results
-  };
+  });
 }
 
 /* =========================================================
@@ -2215,7 +2215,7 @@ const REPORT_COLUMNS = [
   { header: "Registration Link", width: 34, value: event => describeLinkCheckShort(event) },
   { header: "Registration URL", width: 44, value: event => event.registrationUrl },
   { header: "Description", width: 56, value: event => event.description },
-  { header: "Audit Note", width: 30, value: event => event.statusReason },
+  { header: "Audit Note", width: 30, value: event => event.endingSoon ? `Ending soon: ${describeEndsIn(event.endsInDays).toLowerCase()}` : event.statusReason },
   { header: "Expired Card Screenshot", width: 30, value: event => absoluteScreenshotUrl(event) }
 ];
 
@@ -2297,7 +2297,10 @@ const REPORT_EXTRA_COLORS = {
   noteBg: "FFF1F3F1",
   gold: "FFC2872B",
   goldSoft: "FFFBF5E9",
-  link: "FF00573D"
+  link: "FF00573D",
+  soonBg: "FFF4EEF8",
+  soonText: "FF5B3480",
+  soonBorder: "FFD9C8E6"
 };
 
 const XL_FONT = "Calibri";
@@ -2372,6 +2375,8 @@ function populateStyledAuditSheet(worksheet, headers, eventRows, metaInfo = {}) 
   const valueAt = (row, i) => (i >= 0 ? String(row[i] ?? "") : "");
   const expiredCount = eventRows.filter(r => valueAt(r, idx.status) === "Expired").length;
   const newCount = eventRows.filter(r => valueAt(r, idx.isNew) === "New").length;
+  const isSoonRow = row => /^Ending soon/.test(valueAt(row, idx.note));
+  const soonCount = eventRows.filter(isSoonRow).length;
   const brokenCount = eventRows.filter(r => /^Broken/.test(valueAt(r, idx.link))).length;
   worksheet.mergeCells(`A3:${lastCol}3`);
   const totals = worksheet.getCell("A3");
@@ -2382,6 +2387,7 @@ function populateStyledAuditSheet(worksheet, headers, eventRows, metaInfo = {}) 
       { text: `${expiredCount} expired`, font: { name: XL_FONT, size: 11, bold: true, color: { argb: expiredCount ? BRAND_COLORS.expiredText : BRAND_COLORS.textMuted } } },
       { text: "     ·     ", font: { name: XL_FONT, size: 11, color: { argb: BRAND_COLORS.textMuted } } },
       { text: `${eventRows.length - expiredCount} upcoming`, font: { name: XL_FONT, size: 11, bold: true, color: { argb: BRAND_COLORS.upcomingText } } },
+      { text: ` (${soonCount} ending soon)`, font: { name: XL_FONT, size: 11, bold: Boolean(soonCount), color: { argb: soonCount ? REPORT_EXTRA_COLORS.soonText : BRAND_COLORS.textMuted } } },
       { text: "     ·     ", font: { name: XL_FONT, size: 11, color: { argb: BRAND_COLORS.textMuted } } },
       { text: `${newCount} new card${newCount === 1 ? "" : "s"}`, font: { name: XL_FONT, size: 11, bold: true, color: { argb: newCount ? REPORT_EXTRA_COLORS.newText : BRAND_COLORS.textMuted } } },
       { text: "     ·     ", font: { name: XL_FONT, size: 11, color: { argb: BRAND_COLORS.textMuted } } },
@@ -2402,6 +2408,8 @@ function populateStyledAuditSheet(worksheet, headers, eventRows, metaInfo = {}) 
       { text: "= red row     ", font: { name: XL_FONT, size: 9.5, color: { argb: BRAND_COLORS.textMuted } } },
       { text: " New ", font: { name: XL_FONT, size: 9.5, bold: true, color: { argb: REPORT_EXTRA_COLORS.newText } } },
       { text: "= new card (amber)     ", font: { name: XL_FONT, size: 9.5, color: { argb: BRAND_COLORS.textMuted } } },
+      { text: " Ending soon ", font: { name: XL_FONT, size: 9.5, bold: true, color: { argb: REPORT_EXTRA_COLORS.soonText } } },
+      { text: `= ends within ${ENDING_SOON_DAYS} days (plum)     `, font: { name: XL_FONT, size: 9.5, color: { argb: BRAND_COLORS.textMuted } } },
       { text: " Not checked ", font: { name: XL_FONT, size: 9.5, bold: true, color: { argb: REPORT_EXTRA_COLORS.noteText } } },
       { text: "= link the website did not let us check (grey)     ", font: { name: XL_FONT, size: 9.5, color: { argb: BRAND_COLORS.textMuted } } },
       { text: "Use the filter arrows in the header row to show only what you need.", font: { name: XL_FONT, size: 9.5, italic: true, color: { argb: BRAND_COLORS.textMuted } } }
@@ -2433,6 +2441,7 @@ function populateStyledAuditSheet(worksheet, headers, eventRows, metaInfo = {}) 
     const excelRow = worksheet.getRow(HEADER_ROW + 1 + rowIdx);
     const isExpired = valueAt(rowValues, idx.status) === "Expired";
     const isNew = valueAt(rowValues, idx.isNew) === "New";
+    const isSoon = !isExpired && isSoonRow(rowValues);
     const linkText = valueAt(rowValues, idx.link);
 
     const rowFill = isExpired
@@ -2453,8 +2462,8 @@ function populateStyledAuditSheet(worksheet, headers, eventRows, metaInfo = {}) 
       if (colIdx === idx.status) {
         bold = true;
         horizontal = "center";
-        fontColor = isExpired ? BRAND_COLORS.expiredText : BRAND_COLORS.upcomingText;
-        fill = isExpired ? BRAND_COLORS.expiredBg : BRAND_COLORS.upcomingBg;
+        fontColor = isExpired ? BRAND_COLORS.expiredText : isSoon ? REPORT_EXTRA_COLORS.soonText : BRAND_COLORS.upcomingText;
+        fill = isExpired ? BRAND_COLORS.expiredBg : isSoon ? REPORT_EXTRA_COLORS.soonBg : BRAND_COLORS.upcomingBg;
       } else if (colIdx === idx.isNew) {
         horizontal = "center";
         if (isNew) {
@@ -2485,6 +2494,10 @@ function populateStyledAuditSheet(worksheet, headers, eventRows, metaInfo = {}) 
           fontColor = REPORT_EXTRA_COLORS.link;
           underline = true;
         }
+      } else if (colIdx === idx.note && isSoon) {
+        bold = true;
+        fontColor = REPORT_EXTRA_COLORS.soonText;
+        fill = REPORT_EXTRA_COLORS.soonBg;
       } else if (colIdx === idx.description || colIdx === idx.note) {
         fontColor = isExpired && colIdx === idx.note ? BRAND_COLORS.expiredText : BRAND_COLORS.textMuted;
       } else if (isExpired && colIdx === idx.date) {
@@ -2533,8 +2546,9 @@ function populateSummarySheet(worksheet, results, metaInfo = {}) {
   const expired = events.filter(event => event.status === "expired");
   const newEvents = events.filter(isNewEvent);
   const broken = events.filter(event => event.registrationLinkValid === false);
+  const endingSoon = events.filter(event => event.endingSoon);
   const notChecked = events.filter(event => event.registrationLinkNote).length;
-  const WIDTHS = [44, 34, 32, 26, 44];
+  const WIDTHS = [44, 34, 32, 26, 44, 20];
   const LAST = excelColumnLetter(WIDTHS.length);
 
   worksheet.columns = WIDTHS.map(width => ({ width }));
@@ -2628,6 +2642,7 @@ function populateSummarySheet(worksheet, results, metaInfo = {}) {
         const color = linked ? REPORT_EXTRA_COLORS.link
           : i === 0 && tone === "bad" ? BRAND_COLORS.expiredText
           : i === 0 && tone === "new" ? REPORT_EXTRA_COLORS.newText
+          : i === 0 && tone === "soon" ? REPORT_EXTRA_COLORS.soonText
           : i === 0 ? BRAND_COLORS.greenDark
           : BRAND_COLORS.textDark;
         cell.font = { name: XL_FONT, size: 10.5, bold: i === 0, underline: Boolean(linked), color: { argb: color } };
@@ -2657,6 +2672,7 @@ function populateSummarySheet(worksheet, results, metaInfo = {}) {
     { label: "Events", value: events.length, bg: BRAND_COLORS.greenSoft, text: BRAND_COLORS.greenDark, accent: BRAND_COLORS.greenPrimary },
     { label: "Expired", value: expired.length, bg: expired.length ? BRAND_COLORS.expiredBg : BRAND_COLORS.zebraRow, text: expired.length ? BRAND_COLORS.expiredText : BRAND_COLORS.textMuted, accent: BRAND_COLORS.expiredText },
     { label: "Upcoming", value: events.length - expired.length, bg: BRAND_COLORS.upcomingBg, text: BRAND_COLORS.upcomingText, accent: BRAND_COLORS.upcomingText },
+    { label: `Ending soon (${ENDING_SOON_DAYS} days)`, value: endingSoon.length, bg: endingSoon.length ? REPORT_EXTRA_COLORS.soonBg : BRAND_COLORS.zebraRow, text: endingSoon.length ? REPORT_EXTRA_COLORS.soonText : BRAND_COLORS.textMuted, accent: REPORT_EXTRA_COLORS.soonText },
     { label: "New cards", value: newEvents.length, bg: newEvents.length ? REPORT_EXTRA_COLORS.newBg : BRAND_COLORS.zebraRow, text: newEvents.length ? REPORT_EXTRA_COLORS.newText : BRAND_COLORS.textMuted, accent: REPORT_EXTRA_COLORS.newText },
     { label: "Broken links", value: broken.length, bg: broken.length ? BRAND_COLORS.expiredBg : BRAND_COLORS.zebraRow, text: broken.length ? BRAND_COLORS.expiredText : BRAND_COLORS.textMuted, accent: BRAND_COLORS.expiredText }
   ]);
@@ -2678,6 +2694,15 @@ function populateSummarySheet(worksheet, results, metaInfo = {}) {
     newEvents.map(event => [event.title, event.date, event.pageLocation || "", event.venue || "", event.registrationUrl || ""]),
     "No new cards were found in this audit.",
     "new",
+    [4]
+  );
+
+  section(`EVENTS ENDING SOON: WITHIN ${ENDING_SOON_DAYS} DAYS (${endingSoon.length})`, endingSoon.length ? REPORT_EXTRA_COLORS.soonText : BRAND_COLORS.greenPrimary);
+  table(
+    ["Event title", "Date & time", "Ends", "Page location", "Registration URL"],
+    endingSoon.map(event => [event.title, event.date, describeEndsIn(event.endsInDays), event.pageLocation || "", event.registrationUrl || ""]),
+    `No events end in the next ${ENDING_SOON_DAYS} days.`,
+    "soon",
     [4]
   );
 
@@ -2703,8 +2728,9 @@ function populateSummarySheet(worksheet, results, metaInfo = {}) {
   const groups = new Map();
   for (const event of events) {
     const key = getSplitGroupKey(event);
-    const entry = groups.get(key) || { total: 0, expired: 0, isNew: 0, broken: 0 };
+    const entry = groups.get(key) || { total: 0, expired: 0, isNew: 0, broken: 0, soon: 0 };
     entry.total += 1;
+    if (event.endingSoon) entry.soon += 1;
     if (event.status === "expired") entry.expired += 1;
     if (isNewEvent(event)) entry.isNew += 1;
     if (event.registrationLinkValid === false) entry.broken += 1;
@@ -2712,8 +2738,8 @@ function populateSummarySheet(worksheet, results, metaInfo = {}) {
   }
   section(`EVENTS BY PAGE SECTION (${groups.size} sections)`);
   table(
-    ["Page section (Excel tab)", "Events", "Expired", "New cards", "Broken links"],
-    [...groups.entries()].map(([name, g]) => [toTitleCaseLabel(name), g.total, g.expired, g.isNew, g.broken]),
+    ["Page section (Excel tab)", "Events", "Expired", "New cards", "Broken links", "Ending soon"],
+    [...groups.entries()].map(([name, g]) => [toTitleCaseLabel(name), g.total, g.expired, g.isNew, g.broken, g.soon]),
     "No event cards were found."
   );
 }
@@ -2766,7 +2792,7 @@ async function createStyledExcelBuffer(results, requestedFormat, options = {}) {
 
 /* Builds the report file (Excel or CSV) for a set of audit results */
 async function buildReportFile(results, requestedFormat, options = {}) {
-  results = withNormalizedLocations(results);
+  results = prepareResults(results);
   const format = normalizeReportFormat(requestedFormat);
   const isCsv = format === "csv";
   let stamp = DateTime.fromISO(String(results.scannedAt || ""));
@@ -2926,7 +2952,7 @@ async function emailScheduledReport(settings, results) {
     ? "every event card with its status, whether it is a new card, its page location and registration link check"
     : normalizedFormat === "xlsx-single"
       ? "every event card in one tab, with its status, whether it is a new card, its page location and registration link check"
-      : "a Summary tab (results, new cards with their location, expired events, broken links), plus every event card in one tab and one tab per page section";
+      : "a Summary tab (results, new cards with their location, events ending soon, expired events, broken links), plus every event card in one tab and one tab per page section";
 
   const newEventsList = (results.events || []).filter(isNewEvent);
   const newCount = newEventsList.length;
@@ -2962,6 +2988,38 @@ async function emailScheduledReport(settings, results) {
       </div>`
     : "";
 
+  const soonEvents = (results.events || []).filter(event => event.endingSoon);
+  const soonCount = soonEvents.length;
+  const topSoon = soonEvents.slice(0, 8);
+  const soonPreviewText = topSoon.length
+    ? [
+        "",
+        `EVENTS ENDING SOON: WITHIN ${ENDING_SOON_DAYS} DAYS (${soonCount})`,
+        ...topSoon.map((ev, i) => `${i + 1}. ${ev.title || "Untitled event"} — ${ev.date || "Date not listed"} · ${describeEndsIn(ev.endsInDays)}${ev.pageLocation ? ` (${ev.pageLocation})` : ""}`),
+        soonCount > topSoon.length ? `...and ${soonCount - topSoon.length} more in the attached report.` : ""
+      ].filter((line, i) => i === 0 || line)
+    : [];
+  const soonPreviewHtml = topSoon.length
+    ? `
+      <div style="margin-top: 20px;">
+        <div style="font-size: 12px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: #5B3480; margin-bottom: 8px;">
+          Events Ending Soon: Within ${ENDING_SOON_DAYS} Days (${soonCount})
+        </div>
+        <ul style="margin: 0; padding-left: 18px; color: #303B35; font-size: 13.5px;">
+          ${topSoon.map(ev => `
+            <li style="margin-bottom: 6px;">
+              <strong>${escapeHtmlEmail(ev.title || "Untitled event")}</strong>
+              <span style="color: #59645D;">— ${escapeHtmlEmail(ev.date || "Date not listed")}${ev.pageLocation ? ` · ${escapeHtmlEmail(ev.pageLocation)}` : ""}</span>
+              <span style="display: inline-block; margin-left: 4px; padding: 1px 8px; border-radius: 999px; background: #F4EEF8; border: 1px solid #D9C8E6; color: #5B3480; font-size: 12px; font-weight: 700;">${escapeHtmlEmail(describeEndsIn(ev.endsInDays))}</span>
+            </li>
+          `).join("")}
+        </ul>
+        ${soonCount > topSoon.length
+          ? `<p style="margin: 8px 0 0; font-size: 12.5px; color: #59645D;">Showing ${topSoon.length} of ${soonCount}. See the attachment for the complete list.</p>`
+          : ""}
+      </div>`
+    : "";
+
   const topBroken = brokenEvents.slice(0, 5);
   const brokenPreviewText = topBroken.length
     ? [
@@ -2991,6 +3049,7 @@ async function emailScheduledReport(settings, results) {
 
   const actions = [];
   if (results.expired > 0) actions.push(`Review the ${results.expired} expired listing(s) and archive or update them.`);
+  if (soonCount) actions.push(`Plan replacements for the ${soonCount} event(s) ending in the next ${ENDING_SOON_DAYS} days.`);
   if (newEventsList.length) actions.push(`Check the ${newEventsList.length} new card(s) for correct dates, venues and links.`);
   if (brokenEvents.length) actions.push(`Fix or replace the ${brokenEvents.length} broken registration link(s).`);
   const needsAction = results.expired > 0 || brokenEvents.length > 0;
@@ -3036,7 +3095,8 @@ async function emailScheduledReport(settings, results) {
     `
     : "";
 
-  const changesSubject = newCount > 0 ? ` · ${newCount} New Card${newCount === 1 ? "" : "s"}` : "";
+  const changesSubject = (newCount > 0 ? ` · ${newCount} New Card${newCount === 1 ? "" : "s"}` : "")
+    + (soonCount > 0 ? ` · ${soonCount} Ending Soon` : "");
   const subject = results.expired > 0
     ? `Event Audit Summary: ${results.expired} Expired (${results.total} Total)${changesSubject} · ${runDt.toFormat("MMM d, yyyy")}`
     : `Event Audit Summary: All Clear (${results.total} Scanned)${changesSubject} · ${runDt.toFormat("MMM d, yyyy")}`;
@@ -3059,11 +3119,12 @@ async function emailScheduledReport(settings, results) {
     "RESULTS BREAKDOWN",
     `• Total Listings : ${results.total}`,
     `• Expired        : ${results.expired}`,
-    `• Upcoming       : ${results.upcoming}`,
+    `• Upcoming       : ${results.upcoming}${soonCount ? ` (${soonCount} ending within ${ENDING_SOON_DAYS} days)` : ""}`,
     `• New cards      : ${newCount}`,
     `• Broken links   : ${linkIssues}${notCheckedCount ? ` (${notCheckedCount} not checked: the website blocks automated checks)` : ""}`,
     ...changesEmail.text,
     ...newPreviewText,
+    ...soonPreviewText,
     ...brokenPreviewText,
     ...expiredPreviewText,
     "",
@@ -3112,6 +3173,7 @@ async function emailScheduledReport(settings, results) {
               <td style="width: 25%; background: #EAF4EC; border: 1px solid #CDE2D2; border-radius: 10px; padding: 12px 6px; text-align: center;">
                 <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; color: #17633D;">Upcoming</div>
                 <div style="font-size: 22px; font-weight: 700; color: #17633D; margin-top: 2px;">${results.upcoming}</div>
+                ${soonCount ? `<div style="margin-top: 3px; font-size: 11px; font-weight: 700; color: #5B3480;">${soonCount} ending soon</div>` : ""}
               </td>
               <td style="width: 25%; background: #FBF5E9; border: 1px solid #E3C58C; border-radius: 10px; padding: 12px 6px; text-align: center;">
                 <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; color: #8A5A12;">New Cards</div>
@@ -3144,6 +3206,8 @@ async function emailScheduledReport(settings, results) {
           ${changesEmail.html}
 
           ${newPreviewHtml}
+
+          ${soonPreviewHtml}
 
           ${brokenPreviewHtml}
 
@@ -3489,6 +3553,40 @@ function withNormalizedLocations(results) {
   };
 }
 
+// "Ending soon": still upcoming, and its end time is within ENDING_SOON_DAYS
+// after the audit ran. Worked out from the audit time, so an old report
+// reads the same when it is opened later.
+const ENDING_SOON_DAYS = 7;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function describeEndsIn(days) {
+  return days <= 1 ? "Ends within a day" : `Ends in ${days} days`;
+}
+
+function withEndingSoon(results) {
+  if (!results || !Array.isArray(results.events)) return results;
+  const auditTime = new Date(results.scannedAt || Date.now()).getTime();
+  let count = 0;
+  const events = results.events.map(event => {
+    const end = event.eventEndUtc ? new Date(event.eventEndUtc).getTime() : NaN;
+    const msLeft = end - auditTime;
+    const endingSoon = event.status !== "expired" && Number.isFinite(msLeft) && msLeft > 0 && msLeft <= ENDING_SOON_DAYS * DAY_MS;
+    if (!endingSoon) {
+      const { endingSoon: _a, endsInDays: _b, ...rest } = event;
+      return rest;
+    }
+    count += 1;
+    return { ...event, endingSoon: true, endsInDays: Math.max(1, Math.ceil(msLeft / DAY_MS)) };
+  });
+  return { ...results, events, endingSoon: count, endingSoonDays: ENDING_SOON_DAYS };
+}
+
+// Every saved or fresh result goes through this before it is shown,
+// exported or emailed.
+function prepareResults(results) {
+  return withEndingSoon(withNormalizedLocations(results));
+}
+
 function getChangeKey(event) {
   return [event.title, event.date, event.venue, normalizePageLocation(event.pageLocation)]
     .map(part => String(part || "").trim().toLowerCase().replace(/\s+/g, " "))
@@ -3680,6 +3778,8 @@ function toHistorySummary(row, changes, newItems) {
     expired: Number(row.expired) || 0,
     upcoming: Number(row.upcoming) || 0,
     linkIssues: Number(row.link_issues) || 0,
+    // Saved from this version on; older audits have no count (null).
+    endingSoon: row.ending_soon === null || row.ending_soon === undefined ? null : Number(row.ending_soon) || 0,
     changes: parsedChanges
       ? {
           firstAudit: Boolean(parsedChanges.firstAudit),
@@ -3704,7 +3804,8 @@ async function listAuditRuns(limit = AUDIT_HISTORY_LIMIT) {
       `
         SELECT id, created_at, scanned_at, kind, page_url, total, expired, upcoming, link_issues,
           CASE WHEN jsonb_typeof(changes) = 'object' THEN changes - 'items' END AS changes,
-          CASE WHEN jsonb_typeof(changes) = 'object' THEN changes->'items'->'newEvents' END AS new_items
+          CASE WHEN jsonb_typeof(changes) = 'object' THEN changes->'items'->'newEvents' END AS new_items,
+          results->'endingSoon' AS ending_soon
         FROM audit_runs
         ORDER BY created_at DESC, id DESC
         LIMIT $1
@@ -3716,7 +3817,8 @@ async function listAuditRuns(limit = AUDIT_HISTORY_LIMIT) {
 
   if (db) {
     return db.prepare(`
-      SELECT id, created_at, scanned_at, kind, page_url, total, expired, upcoming, link_issues, changes
+      SELECT id, created_at, scanned_at, kind, page_url, total, expired, upcoming, link_issues, changes,
+        json_extract(results, '$.endingSoon') AS ending_soon
       FROM audit_runs ORDER BY id DESC LIMIT ?
     `).all(limit).map(row => toHistorySummary(row, row.changes));
   }
@@ -3729,12 +3831,12 @@ async function getAuditRun(id) {
     await initSupabaseSchema();
     const res = await dbQuery(`SELECT id, kind, results FROM audit_runs WHERE id = $1`, [id]);
     const row = res.rows[0];
-    return row ? withNormalizedLocations({ ...row.results, runId: Number(row.id), kind: row.kind }) : null;
+    return row ? prepareResults({ ...row.results, runId: Number(row.id), kind: row.kind }) : null;
   }
 
   if (db) {
     const row = db.prepare(`SELECT id, kind, results FROM audit_runs WHERE id = ?`).get(id);
-    return row ? withNormalizedLocations({ ...JSON.parse(row.results), runId: row.id, kind: row.kind }) : null;
+    return row ? prepareResults({ ...JSON.parse(row.results), runId: row.id, kind: row.kind }) : null;
   }
 
   return null;
@@ -4339,7 +4441,7 @@ app.post("/api/export", async (req, res) => {
 // Full results of the latest scheduled audit (for "View Report").
 app.get("/api/schedule/latest/results", async (req, res) => {
   try {
-    const results = withNormalizedLocations(await loadScheduledResults());
+    const results = prepareResults(await loadScheduledResults());
     res.set("Cache-Control", "no-store");
     if (!results) {
       return res.status(404).json({

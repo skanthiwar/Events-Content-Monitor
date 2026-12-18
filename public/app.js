@@ -507,6 +507,9 @@ function ensureResultsToolbarExtras() {
     <button type="button" class="results-filter-pill is-new-pill" data-filter-value="new">
       New cards <span class="pill-count" data-pill-count="new">0</span>
     </button>
+    <button type="button" class="results-filter-pill is-soon-pill" data-filter-value="ending-soon">
+      Ending soon <span class="pill-count" data-pill-count="ending-soon">0</span>
+    </button>
   `;
 
   const searchInput = document.createElement("input");
@@ -552,7 +555,8 @@ function syncResultsFilterUi() {
     all: allCount,
     expired: expiredCount,
     upcoming: upcomingCount,
-    new: latestResults.filter(isNewCard).length
+    new: latestResults.filter(isNewCard).length,
+    "ending-soon": latestResults.filter(isEndingSoon).length
   };
 
   pillsWrap.querySelectorAll("[data-pill-count]").forEach(el => {
@@ -1031,6 +1035,12 @@ function addResultsUiStyles() {
     .results-filter-pill.is-upcoming-pill.is-active {
       background: linear-gradient(135deg, #0D7E50 0%, #075B38 100%);
       border-color: #075B38;
+      color: #FFFFFF;
+    }
+
+    .results-filter-pill.is-soon-pill.is-active {
+      background: linear-gradient(135deg, #7A4FA6 0%, #5B3480 100%);
+      border-color: #4A2A69;
       color: #FFFFFF;
     }
 
@@ -2375,6 +2385,8 @@ function renderEvents(animateCards = false) {
         if (!hasLinkIssue(event)) return false;
       } else if (filter === "new") {
         if (!isNewCard(event)) return false;
+      } else if (filter === "ending-soon") {
+        if (!isEndingSoon(event)) return false;
       } else if (filter !== "all" && normalizedStatus !== filter) {
         return false;
       }
@@ -2401,6 +2413,7 @@ function renderEvents(animateCards = false) {
   renderLinkIssueSummary(linkIssuesOnly && !activeChangeTag);
   syncLinkIssueAlert();
   syncNewStatCard();
+  syncSoonStatHint();
 
   if (!events.length) {
     eventList.innerHTML =
@@ -2444,8 +2457,10 @@ function groupBadgesHtml(items) {
   const isNew = count(isNewCard);
   const expired = count(event => event.status === "expired");
   const broken = count(hasLinkIssue);
+  const soon = count(isEndingSoon);
   return [
     isNew ? `<span class="event-group-badge is-new">${isNew} new</span>` : "",
+    soon ? `<span class="event-group-badge is-soon">${soon} ending soon</span>` : "",
     expired ? `<span class="event-group-badge is-expired">${expired} expired</span>` : "",
     broken ? `<span class="event-group-badge is-broken">${broken} broken link${broken === 1 ? "" : "s"}</span>` : ""
   ].join("");
@@ -2724,6 +2739,7 @@ function buildEventCard({ event, index }, displayIdx) {
 
           <div class="event-card-badges">
             ${isNewCard(event) ? `<span class="event-change-tag is-new">New card</span>` : ""}
+            ${isEndingSoon(event) ? `<span class="event-change-tag is-soon" title="Ends within ${ENDING_SOON_DAYS} days of this audit">${escapeHtml(describeEndsIn(event.endsInDays))}</span>` : ""}
             ${findingsCount > 0 ? `<span class="event-finding-tag">${findingsCount} Finding${findingsCount > 1 ? "s" : ""}</span>` : ""}
             <span class="status ${status}">
               ${escapeHtml(getStatusLabel(status))}
@@ -3239,6 +3255,7 @@ function renderChangesPanel(changes) {
 
 function syncChangeChips() {
   syncNewStatCard();
+  syncSoonStatHint();
 }
 
 /* Audit history */
@@ -3438,6 +3455,7 @@ function renderLastAuditCard(runs) {
       <span><strong>${last.total}</strong> events</span>
       <span class="${last.expired > 0 ? "is-bad" : ""}"><strong>${last.expired}</strong> expired</span>
       <span class="is-new"><strong>${newCount}</strong> new card${newCount === 1 ? "" : "s"}</span>
+      ${last.endingSoon > 0 ? `<span class="is-soon"><strong>${last.endingSoon}</strong> ending soon</span>` : ""}
     </div>
     ${newCardsHtml}
   `;
@@ -3642,6 +3660,51 @@ scanButton?.addEventListener("click", async () => {
     syncManualScanLock();
   }
 });
+
+/* "Ending soon": upcoming events that end within 7 days of the audit.
+   Worked out on the server (event.endingSoon / event.endsInDays). */
+
+const ENDING_SOON_DAYS = 7;
+
+function isEndingSoon(event) {
+  return Boolean(event && event.endingSoon && event.status !== "expired");
+}
+
+function describeEndsIn(days) {
+  const n = Number(days) || 1;
+  return n <= 1 ? "Ends within a day" : `Ends in ${n} days`;
+}
+
+// Line under "Upcoming Events": how many end soon; click to list them.
+function syncSoonStatHint() {
+  const card = document.querySelector(".stat-card.upcoming-stat");
+  if (!card) return;
+  const count = latestResults.filter(isEndingSoon).length;
+  const active = !activeChangeTag && !linkIssuesOnly && statusFilter && statusFilter.value === "ending-soon";
+
+  let hint = card.querySelector(".soon-hint");
+  if (!hint) {
+    hint = document.createElement("button");
+    hint.type = "button";
+    hint.className = "soon-hint";
+    hint.addEventListener("click", () => {
+      if (!statusFilter || !latestResults.some(isEndingSoon)) return;
+      const showing = statusFilter.value === "ending-soon" && !activeChangeTag && !linkIssuesOnly;
+      statusFilter.value = showing ? "all" : "ending-soon";
+      activeChangeTag = null;
+      linkIssuesOnly = false;
+      renderEvents(false);
+      if (!showing) document.querySelector(".filter-row")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    card.appendChild(hint);
+  }
+  hint.disabled = count === 0;
+  hint.classList.toggle("has-soon", count > 0);
+  hint.setAttribute("aria-pressed", String(Boolean(active)));
+  hint.textContent = count > 0
+    ? (active ? "Show all events ✕" : `${count} ending within ${ENDING_SOON_DAYS} days →`)
+    : `None ending in the next ${ENDING_SOON_DAYS} days`;
+}
 
 /* "New Cards Found" stat card: click to list only the new cards */
 
