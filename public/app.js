@@ -452,27 +452,102 @@ function setScanningUiState(isScanning) {
   }, 4500);
 }
 
-function animateCounterValue(el, targetValue, duration = 550) {
+// Counts a number up from 0. If the number is not on screen yet (for
+// example while the page is still scrolling to the results), it waits
+// until it comes into view, so the count is actually seen.
+const counterRuns = new WeakMap();
+
+function animateCounterValue(el, targetValue, duration = 900) {
   if (!el) return;
   const target = Number(targetValue) || 0;
+  const run = {};
+  const previous = counterRuns.get(el);
+  if (previous?.observer) previous.observer.disconnect();
+  counterRuns.set(el, run);
 
-  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || target === 0) {
     el.textContent = String(target);
     return;
   }
 
-  const start = performance.now();
+  el.textContent = "0";
 
-  function tick(now) {
-    const progress = Math.min((now - start) / duration, 1);
-    const eased = 1 - Math.pow(1 - progress, 3);
-    el.textContent = String(Math.round(eased * target));
-    if (progress < 1) {
-      requestAnimationFrame(tick);
-    }
+  const count = () => {
+    const start = performance.now();
+    const tick = now => {
+      if (counterRuns.get(el) !== run) return; // a newer count took over
+      const progress = Math.min((now - start) / duration, 1);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      el.textContent = String(Math.round(eased * target));
+      if (progress < 1) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  };
+
+  if (typeof IntersectionObserver !== "function") {
+    count();
+    return;
   }
+  run.observer = new IntersectionObserver(entries => {
+    if (!entries.some(entry => entry.isIntersecting)) return;
+    run.observer.disconnect();
+    run.observer = null;
+    if (counterRuns.get(el) === run) count();
+  }, { threshold: 0.6 });
+  run.observer.observe(el);
+}
 
-  requestAnimationFrame(tick);
+/* ---------- Pop-up messages (bottom centre) ---------- */
+
+const TOAST_LIMIT = 3;
+const TOAST_MS = 4200;
+
+function getToastStack() {
+  let stack = document.getElementById("toastStack");
+  if (!stack) {
+    stack = document.createElement("div");
+    stack.id = "toastStack";
+    stack.className = "toast-stack";
+    document.body.appendChild(stack);
+  }
+  return stack;
+}
+
+function showToast(message, { type = "success", sticky = false } = {}) {
+  if (!message) return;
+  const stack = getToastStack();
+  const toast = document.createElement("div");
+  toast.className = `toast is-${type}`;
+  toast.setAttribute("role", type === "error" ? "alert" : "status");
+  toast.setAttribute("aria-live", type === "error" ? "assertive" : "polite");
+  const icon = type === "error" ? "!" : type === "info" ? "i" : "✓";
+  toast.innerHTML = `
+    <span class="toast-icon" aria-hidden="true">${icon}</span>
+    <span class="toast-text">${escapeHtml(message)}</span>
+    <button type="button" class="toast-close" aria-label="Close message">&times;</button>`;
+
+  let timer = null;
+  const close = () => {
+    clearTimeout(timer);
+    if (toast.classList.contains("is-leaving")) return;
+    toast.classList.add("is-leaving");
+    const done = () => toast.remove();
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) done();
+    else setTimeout(done, 220);
+  };
+  const startTimer = () => {
+    if (!sticky) timer = setTimeout(close, TOAST_MS);
+  };
+  toast.querySelector(".toast-close").addEventListener("click", close);
+  toast.addEventListener("mouseenter", () => clearTimeout(timer));
+  toast.addEventListener("mouseleave", startTimer);
+  toast.addEventListener("focusin", () => clearTimeout(timer));
+
+  stack.appendChild(toast);
+  const shown = [...stack.querySelectorAll(".toast:not(.is-leaving)")];
+  shown.slice(0, Math.max(0, shown.length - TOAST_LIMIT)).forEach(old => old.remove());
+  startTimer();
+  return { close };
 }
 
 /* Signature Creative Tool & Results Design System */
@@ -495,6 +570,7 @@ function ensureResultsToolbarExtras() {
   pillsWrap.setAttribute("role", "group");
   pillsWrap.setAttribute("aria-label", "Quick status filter");
   pillsWrap.innerHTML = `
+    <span class="pill-indicator" aria-hidden="true"></span>
     <button type="button" class="results-filter-pill" data-filter-value="all">
       All <span class="pill-count" data-pill-count="all">0</span>
     </button>
@@ -569,7 +645,35 @@ function syncResultsFilterUi() {
     btn.classList.toggle("is-active", isActive);
     btn.setAttribute("aria-pressed", String(isActive));
   });
+  movePillIndicator(pillsWrap);
 }
+
+// The coloured highlight glides to the active filter button.
+function movePillIndicator(pillsWrap) {
+  const indicator = pillsWrap?.querySelector(".pill-indicator");
+  if (!indicator) return;
+  const active = pillsWrap.querySelector(".results-filter-pill.is-active");
+  pillsWrap.classList.add("has-indicator");
+  if (!active || !active.offsetWidth) {
+    indicator.classList.remove("is-visible");
+    return;
+  }
+  const firstPlacement = !indicator.classList.contains("is-placed");
+  if (firstPlacement) indicator.classList.add("no-transition");
+  indicator.dataset.tone = active.dataset.filterValue;
+  indicator.style.width = `${active.offsetWidth}px`;
+  indicator.style.height = `${active.offsetHeight}px`;
+  indicator.style.transform = `translate(${active.offsetLeft}px, ${active.offsetTop}px)`;
+  indicator.classList.add("is-visible", "is-placed");
+  if (firstPlacement) {
+    void indicator.offsetWidth; // apply the first position without sliding
+    indicator.classList.remove("no-transition");
+  }
+}
+
+window.addEventListener("resize", () => {
+  movePillIndicator(document.getElementById("resultsFilterPills"));
+});
 
 function addResultsUiStyles() {
   if (document.getElementById("results-modern-ui-styles")) return;
@@ -2991,11 +3095,13 @@ async function exportResults() {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`Report downloaded: ${link.download}`);
   } catch (error) {
     if (scanMessage) {
       scanMessage.textContent = error.message || "Unable to export the audit results.";
       scanMessage.className = "scan-message error";
     }
+    showToast(error.message || "Unable to export the audit results.", { type: "error", sticky: true });
   } finally {
     if (exportButton) {
       exportButton.disabled = false;
@@ -3486,9 +3592,11 @@ document.addEventListener("click", async event => {
   button.disabled = true;
   button.textContent = "Loading…";
   try {
-    await openAuditRun(button.dataset.runId);
+    const run = await openAuditRun(button.dataset.runId);
+    const when = formatShortDate(run?.scannedAt);
+    showToast(`Showing audit #${button.dataset.runId}${when ? ` (${when})` : ""}`, { type: "info" });
   } catch (error) {
-    window.alert(error.message || "This audit could not be loaded.");
+    showToast(error.message || "This audit could not be loaded.", { type: "error", sticky: true });
   } finally {
     button.disabled = false;
     button.textContent = label;
@@ -3638,6 +3746,7 @@ scanButton?.addEventListener("click", async () => {
 
     showAuditResults({ ...data, kind: data.kind || "manual" });
     loadHistory();
+    showToast(`Audit complete: ${data.total ?? (data.events || []).length} events checked`);
 
     if (scanMessage) {
       scanMessage.textContent = "";
@@ -3701,9 +3810,16 @@ function syncSoonStatHint() {
   hint.disabled = count === 0;
   hint.classList.toggle("has-soon", count > 0);
   hint.setAttribute("aria-pressed", String(Boolean(active)));
-  hint.textContent = count > 0
-    ? (active ? "Show all events ✕" : `${count} ending within ${ENDING_SOON_DAYS} days →`)
-    : `None ending in the next ${ENDING_SOON_DAYS} days`;
+  if (count > 0 && !active) {
+    const changed = hint.dataset.count !== String(count) || !hint.querySelector(".soon-num");
+    if (changed) {
+      hint.innerHTML = `<span class="soon-num">${count}</span> ending within ${ENDING_SOON_DAYS} days →`;
+      animateCounterValue(hint.querySelector(".soon-num"), count);
+    }
+  } else {
+    hint.textContent = count > 0 ? "Show all events ✕" : `None ending in the next ${ENDING_SOON_DAYS} days`;
+  }
+  hint.dataset.count = active ? "" : String(count);
 }
 
 /* "New Cards Found" stat card: click to list only the new cards */
@@ -4149,6 +4265,7 @@ saveScheduleButton?.addEventListener("click", async () => {
     setScheduledScanRunning(Boolean(data.running));
 
     const activeSchedule = data.schedule || payload;
+    showToast(`Schedule saved: ${formatScheduleSummary(activeSchedule).replace(/^Audit is scheduled\s*/i, "").replace(/\.\s*$/, "")}`);
     showScheduleMessage(
       `${formatScheduleSummary(activeSchedule)} Report will be emailed to ${savedList.join(", ")}.${formatNextRun(data.nextRunAt, activeSchedule.timezone)}`
     );
@@ -4192,6 +4309,7 @@ disableScheduleButton?.addEventListener("click", async () => {
     showScheduleMessage(
       data.message || "The scheduled scan has been disabled."
     );
+    showToast("Schedule disabled");
   } catch (error) {
     showScheduleMessage(
       error.message || "Unable to disable the schedule.",
