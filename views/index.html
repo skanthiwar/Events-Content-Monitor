@@ -14,7 +14,9 @@
   <link rel="stylesheet" href="/festive.css" />
   <link rel="stylesheet" href="/dark.css" />
   <link rel="stylesheet" href="/print.css" />
+  <link rel="stylesheet" href="/header.css" />
   <script src="/festive.js"></script>
+  <script src="/header.js" defer></script>
   <link rel="icon" type="image/gif" href="/assets/SP-Logo-Secondary.gif" />
 <link rel="shortcut icon" type="image/gif" href="/assets/SP-Logo-Secondary.gif" />
 </head>
@@ -37,17 +39,30 @@
         <h1>Events Content Monitor</h1>
       </div>
 
+      <nav class="header-nav" aria-label="Main">
+        <a class="header-nav-link is-active" href="/" aria-current="page">Audit workspace</a>
+        <a class="header-nav-link" href="/admin" title="Admin dashboard (needs the admin password)">Admin</a>
+      </nav>
+
       <div class="header-actions">
-        <div class="header-meta">
-          <span class="header-indicator"></span>
-          <span>Audit Workspace</span>
+        <div class="account">
+          <button id="accountButton" class="account-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="accountMenu" aria-label="Account menu">
+            <span class="account-avatar" id="accountAvatar" aria-hidden="true"></span>
+            <svg class="account-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div id="accountMenu" class="account-menu" role="menu" hidden>
+            <div class="account-head" id="accountHead">
+              <span class="account-avatar big" id="accountAvatarBig">?</span>
+              <div><strong id="accountName">Signed in</strong><small>Team access</small></div>
+            </div>
+            <div class="account-nav">
+              <a class="account-item is-current" role="menuitem" href="/">Audit workspace</a>
+              <a class="account-item" role="menuitem" href="/admin">Admin</a>
+              <div class="account-sep"></div>
+            </div>
+            <button id="signOutButton" class="account-item is-danger" type="button" role="menuitem" hidden>Sign out</button>
+          </div>
         </div>
-
-        <a class="header-signout header-admin-link" href="/admin" title="Admin dashboard (needs the admin password)">Admin</a>
-
-        <button id="signOutButton" class="header-signout" type="button" hidden>
-          Sign out
-        </button>
       </div>
     </header>
 

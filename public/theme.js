@@ -74,7 +74,7 @@
     button.className = "theme-toggle";
     button.addEventListener("click", toggle);
     const signOut = document.getElementById("signOutButton");
-    actions.insertBefore(button, signOut || null);
+    actions.insertBefore(button, actions.querySelector(".account") || (signOut && signOut.parentNode === actions ? signOut : null));
     syncButton();
   }
 

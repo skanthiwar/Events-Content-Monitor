@@ -54,47 +54,112 @@
 
   /* ---------- Lock / unlock ---------- */
 
-  function showLocked(message) {
+  const lockCard = $("adminLockCard");
+  const pwInput = $("adminPassword");
+  const pwWrap = $("adminPwWrap");
+  const messageEl = $("adminLoginMessage");
+  const unlockButton = $("adminUnlockButton");
+  const unlockText = $("adminUnlockText");
+
+  // kind: "" = error (red), "info" = calm confirmation, "warn" = caution
+  function setMessage(text, kind) {
+    messageEl.textContent = text || "";
+    messageEl.className = "admin-message" + (kind ? ` is-${kind}` : "");
+    pwWrap.classList.toggle("is-invalid", !kind && Boolean(text));
+  }
+
+  function showLocked(message, kind) {
     content.hidden = true;
     lockBox.hidden = false;
     lockButton.hidden = true;
-    if (message) $("adminLoginMessage").textContent = message;
-    setTimeout(() => $("adminPassword").focus(), 50);
+    pwInput.value = "";
+    if (message) setMessage(message, kind);
+    else setMessage("");
+    setTimeout(() => pwInput.focus(), 50);
   }
+
+  function fail(text) {
+    setMessage(text);
+    lockCard.classList.remove("shake");
+    void lockCard.offsetWidth;
+    lockCard.classList.add("shake");
+    pwInput.select();
+  }
+
+  $("adminTogglePassword").addEventListener("click", () => {
+    const toggle = $("adminTogglePassword");
+    const show = pwInput.type === "password";
+    pwInput.type = show ? "text" : "password";
+    toggle.setAttribute("aria-pressed", String(show));
+    toggle.setAttribute("aria-label", show ? "Hide password" : "Show password");
+    pwInput.focus();
+  });
+
+  // Warn when Caps Lock is on (a common reason for "wrong password").
+  function checkCaps(event) {
+    if (!event.getModifierState) return;
+    if (event.getModifierState("CapsLock")) {
+      setMessage("Caps Lock is on.", "warn");
+    } else if (messageEl.classList.contains("is-warn")) {
+      setMessage("");
+    }
+  }
+  pwInput.addEventListener("keydown", checkCaps);
+  pwInput.addEventListener("keyup", checkCaps);
+  pwInput.addEventListener("input", () => {
+    if (messageEl.textContent && !messageEl.classList.contains("is-warn")) setMessage("");
+  });
 
   $("adminLoginForm").addEventListener("submit", async event => {
     event.preventDefault();
-    const input = $("adminPassword");
-    const button = $("adminUnlockButton");
-    const message = $("adminLoginMessage");
-    if (!input.value) {
-      message.textContent = "Enter the admin password.";
+    if (!pwInput.value) {
+      fail("Enter the admin password.");
       return;
     }
-    button.disabled = true;
-    message.textContent = "";
+    unlockButton.disabled = true;
+    unlockButton.classList.add("is-loading");
+    unlockText.textContent = "Unlocking…";
+    setMessage("");
     try {
       const { response, data } = await api("/api/admin/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: input.value })
+        body: JSON.stringify({ password: pwInput.value })
       });
       if (!response.ok) throw new Error(data.error || "Could not unlock.");
-      input.value = "";
+      pwInput.value = "";
       await loadStats();
     } catch (error) {
-      message.textContent = error.message;
-      input.select();
+      fail(error.message);
     } finally {
-      button.disabled = false;
+      unlockButton.disabled = false;
+      unlockButton.classList.remove("is-loading");
+      unlockText.textContent = "Unlock admin";
     }
   });
 
   lockButton.addEventListener("click", async () => {
     await api("/api/admin/logout", { method: "POST" }).catch(() => {});
     stats = null;
-    showLocked("Admin dashboard locked.");
+    showLocked("Admin locked. Enter the password to unlock it again.", "info");
   });
+
+  // Leaving the admin dashboard locks it again: the admin session ends
+  // (the normal sign-in stays), so coming back asks for the admin password.
+  {
+    document.addEventListener("click", event => {
+      const backLink = event.target.closest && event.target.closest(".admin-back-link");
+      if (!backLink) return;
+      const logout = fetch("/api/admin/logout", { method: "POST", cache: "no-store", keepalive: true }).catch(() => {});
+      const plainClick = event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
+      if (!plainClick) return; // opened in a new tab or window: the logout request is still sent
+      event.preventDefault();
+      const target = backLink.href;
+      // Go to the dashboard once the admin session has ended (at most 1.5 s wait).
+      Promise.race([logout, new Promise(resolve => setTimeout(resolve, 1500))])
+        .then(() => window.location.assign(target));
+    });
+  }
 
   /* ---------- Load ---------- */
 
@@ -117,7 +182,8 @@
     const { data } = await api("/api/admin/session");
     if (!data.enabled) {
       showLocked();
-      $("adminLockIntro").textContent = "The admin dashboard is turned off. Ask the site owner to set ADMIN_PASSWORD in Vercel.";
+      lockCard.classList.add("is-off");
+      $("adminLockIntro").textContent = "The admin dashboard is turned off. Set ADMIN_PASSWORD (in the .env file when running locally, or in the project's environment variables on Vercel) and restart or redeploy.";
       $("adminLoginForm").hidden = true;
       return;
     }

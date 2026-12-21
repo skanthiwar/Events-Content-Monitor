@@ -10,7 +10,9 @@
   <link rel="stylesheet" href="/festive.css" />
   <link rel="stylesheet" href="/dark.css" />
   <link rel="stylesheet" href="/admin.css" />
+  <link rel="stylesheet" href="/header.css" />
   <script src="/festive.js"></script>
+  <script src="/header.js" defer></script>
   <link rel="icon" type="image/gif" href="/assets/SP-Logo-Secondary.gif" />
 </head>
 
@@ -27,25 +29,70 @@
         <h1>Events Content Monitor</h1>
       </div>
 
+      <nav class="header-nav" aria-label="Main">
+        <a class="header-nav-link admin-back-link" href="/" title="Leaving admin locks it">Audit workspace</a>
+        <a class="header-nav-link is-active" href="/admin" aria-current="page">Admin</a>
+      </nav>
+
       <div class="header-actions">
-        <a class="header-signout admin-back-link" href="/">← Dashboard</a>
-        <button id="adminLockButton" class="header-signout" type="button" hidden>Lock admin</button>
+        <div class="account">
+          <button id="accountButton" class="account-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="accountMenu" aria-label="Account menu">
+            <span class="account-avatar" id="accountAvatar" aria-hidden="true"></span>
+            <svg class="account-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div id="accountMenu" class="account-menu" role="menu" hidden>
+            <div class="account-head" id="accountHead">
+              <span class="account-avatar big" id="accountAvatarBig">?</span>
+              <div><strong id="accountName">Signed in</strong><small>Admin area</small></div>
+            </div>
+            <div class="account-nav">
+              <a class="account-item admin-back-link" role="menuitem" href="/">Audit workspace</a>
+              <a class="account-item is-current" role="menuitem" href="/admin">Admin</a>
+              <div class="account-sep"></div>
+            </div>
+            <button id="adminLockButton" class="account-item" type="button" role="menuitem" hidden>Lock admin</button>
+            <button id="adminSignOut" class="account-item is-danger" type="button" role="menuitem" data-signout hidden>Sign out</button>
+          </div>
+        </div>
       </div>
     </header>
 
     <!-- Locked: ask for the admin password -->
-    <section id="adminLock" class="admin-panel admin-lock" hidden>
-      <p class="eyebrow green">ADMIN</p>
-      <h2>Admin Dashboard</h2>
-      <p class="muted" id="adminLockIntro">Enter the admin password to see audit activity, schedules and downloads.</p>
-      <form id="adminLoginForm" class="admin-login-form" novalidate>
-        <label class="admin-label" for="adminPassword">Admin password</label>
-        <div class="admin-login-row">
-          <input id="adminPassword" type="password" autocomplete="current-password" required />
-          <button id="adminUnlockButton" class="admin-primary" type="submit">Unlock</button>
+    <section id="adminLock" class="admin-lock" hidden>
+      <div class="admin-lock-card" id="adminLockCard">
+        <span class="admin-lock-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><circle cx="12" cy="16" r="1" fill="currentColor"/></svg>
+        </span>
+
+        <p class="admin-lock-eyebrow">Restricted area</p>
+        <h2>Admin access</h2>
+        <p class="admin-lock-sub" id="adminLockIntro">Enter the admin password to see audit activity, schedules and downloads.</p>
+
+        <form id="adminLoginForm" class="admin-login-form" novalidate>
+          <label class="admin-label" for="adminPassword">Admin password</label>
+          <div class="admin-pw-wrap" id="adminPwWrap">
+            <input id="adminPassword" type="password" autocomplete="current-password" placeholder="Enter admin password" aria-describedby="adminLoginMessage" required />
+            <button class="admin-eye" id="adminTogglePassword" type="button" aria-label="Show password" aria-pressed="false">
+              <svg class="eye-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+              <svg class="eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 19c-6.5 0-10-7-10-7a18.5 18.5 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c6.5 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><path d="M1 1l22 22"/></svg>
+            </button>
+          </div>
+          <p id="adminLoginMessage" class="admin-message" role="alert" aria-live="assertive"></p>
+
+          <button id="adminUnlockButton" class="admin-unlock" type="submit">
+            <span class="admin-spinner" aria-hidden="true"></span>
+            <span id="adminUnlockText">Unlock admin</span>
+            <span class="admin-arrow" aria-hidden="true">→</span>
+          </button>
+        </form>
+
+        <a class="admin-lock-back" href="/">← Back to dashboard</a>
+
+        <div class="admin-lock-foot">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          The admin password is separate from the team password
         </div>
-        <p id="adminLoginMessage" class="admin-message" role="alert"></p>
-      </form>
+      </div>
     </section>
 
     <!-- Unlocked -->
