@@ -366,7 +366,9 @@ html[data-theme="dark"] body .account-menu .account-item.is-danger:focus-visible
 
   html body .topbar .brand-mark { height: 38px !important; max-width: 92px !important; padding: 4px 8px !important; }
   html body .topbar .brand-content .eyebrow { display: none; }
-  html body .topbar h1 { font-size: 17px; }
+  /* Let the title wrap to two short lines instead of being cut off */
+  html body .topbar h1 { font-size: 17px; line-height: 1.12; white-space: normal; overflow: visible; text-overflow: clip; }
+  html body .topbar .brand-content { min-width: 0; flex: 1 1 auto; }
   html body .topbar .header-actions { gap: 8px; }
   html body .topbar.is-compact { min-height: 54px; }
   html body .topbar.is-compact .brand-mark { height: 34px !important; }
@@ -375,6 +377,8 @@ html[data-theme="dark"] body .account-menu .account-item.is-danger:focus-visible
 }
 
 @media (max-width: 400px) {
+  /* Seasonal chip hidden on very small phones so the title keeps its room (the theme itself stays on) */
+  html body .topbar .festive-chip { display: none; }
   html body .topbar .brand-mark { max-width: 70px !important; }
   html body .topbar h1 { font-size: 15.5px; }
 }
