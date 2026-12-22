@@ -120,6 +120,8 @@
         </div>
       </div>
 
+      <div class="admin-alerts" id="adminAlerts" aria-live="polite"></div>
+
       <div class="admin-panel">
         <div class="admin-section-head">
           <h3><span class="admin-h-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></span>Activity</h3>
@@ -153,6 +155,14 @@
           <summary>Show as table</summary>
           <div id="auditTable"></div>
         </details>
+      </div>
+
+      <div class="admin-panel" id="trendsPanel">
+        <div class="admin-section-head">
+          <h3><span class="admin-h-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m3 17 6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg></span>Website trends</h3>
+          <span class="muted admin-unit-note" id="trendsNote"></span>
+        </div>
+        <div class="trend-grid" id="trendGrid"></div>
       </div>
 
       <div class="admin-grid-2">

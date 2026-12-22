@@ -243,8 +243,10 @@
       : "No activity yet. Counts start with the next audit.";
     syncPills();
     renderHero();
+    renderAlerts();
     renderTiles();
     renderAuditChart();
+    renderTrends();
     renderDownloads();
     renderSchedule();
     renderFindings();
@@ -311,11 +313,41 @@
     requestAnimationFrame(step);
   }
 
-  function tile(label, value, sub = "", tone = "", sparkKey = "", icon = "audit", key = "") {
+  function tile(label, value, sub = "", tone = "", sparkKey = "", icon = "audit", key = "", delta = "") {
     return `<div class="admin-tile t-${key} ${tone}">
       <div class="tile-top"><span class="tile-ico">${ICON[icon]}</span><span class="admin-tile-label">${esc(label)}</span></div>
       <strong${typeof value === "number" ? ` data-count="${value}"` : ""}>${esc(value)}</strong>
-      ${sub ? `<em>${sub}</em>` : ""}${sparkKey ? sparkline(sparkKey) : ""}</div>`;
+      ${delta}${sub ? `<em>${sub}</em>` : ""}${sparkKey ? sparkline(sparkKey) : ""}</div>`;
+  }
+
+  /* ---------- Trend arrows (this period vs the one before) ---------- */
+
+  const PREV_UNIT = { today: "day", week: "week", month: "month", year: "year" };
+  const PREV_LABEL = { today: "yesterday", week: "last week", month: "last month", year: "last year" };
+
+  // Current and previous bucket for the selected period. Only used when the
+  // newest bucket really equals the period totals (otherwise no arrows).
+  function periodPair() {
+    const unitName = PREV_UNIT[period];
+    const buckets = unitName && stats.series && stats.series[unitName];
+    if (!buckets || buckets.length < 2) return null;
+    const cur = buckets[buckets.length - 1], prev = buckets[buckets.length - 2];
+    const p = stats.periods[period];
+    const same = ["audits", "failed", "emailsSent", "downloads"].every(k => Number(cur[k]) === Number(p[k]));
+    return same ? { cur, prev } : null;
+  }
+
+  // higherIsBad: failed audits going up is bad news, the others are neutral or good.
+  function deltaPill(pair, key, higherIsBad = false) {
+    if (!pair) return "";
+    const cur = Number(pair.cur[key]) || 0, prev = Number(pair.prev[key]) || 0;
+    const label = PREV_LABEL[period];
+    const hint = `Compared with all of ${label}`;
+    if (cur === prev) return cur === 0 ? "" : `<span class="tile-delta is-flat" title="${hint}">= same as ${label}</span>`;
+    const up = cur > prev, diff = Math.abs(cur - prev);
+    const pct = prev > 0 ? ` (${up ? "+" : "−"}${Math.round((diff / prev) * 100)}%)` : "";
+    const tone = higherIsBad ? (up ? "is-bad" : "is-good") : (up ? "is-good" : "is-flat");
+    return `<span class="tile-delta ${tone}" title="${hint}">${up ? "▲" : "▼"} ${diff}${pct} vs ${label}</span>`;
   }
 
   function renderTiles() {
@@ -323,16 +355,145 @@
     const s = stats.schedule.counts[period];
     const formats = Object.entries(p.downloadsByFormat || {})
       .map(([f, n]) => `${esc(FORMAT_LABELS[f] || f)} ${n}`).join(" · ");
+    const pair = periodPair();
     $("adminTiles").innerHTML = [
-      tile("Audits done", p.audits, `${p.manual} manual · ${p.scheduled} scheduled`, "", "audits", "audit", "audits"),
-      tile("Failed audits", p.failed, p.failed ? "Could not read the page" : "None", p.failed ? "is-bad" : "", "failed", "alert", "failed"),
-      tile("Emails sent", p.emailsSent, p.emailFailures ? `${p.emailFailures} email step${p.emailFailures === 1 ? "" : "s"} failed` : "One per recipient", p.emailFailures ? "is-bad" : "", "emailsSent", "mail", "emails"),
-      tile("Report downloads", p.downloads, formats || "Excel and CSV from the dashboard", "", "downloads", "download", "downloads"),
+      tile("Audits done", p.audits, `${p.manual} manual · ${p.scheduled} scheduled`, "", "audits", "audit", "audits", deltaPill(pair, "audits")),
+      tile("Failed audits", p.failed, p.failed ? "Could not read the page" : "None", p.failed ? "is-bad" : "", "failed", "alert", "failed", deltaPill(pair, "failed", true)),
+      tile("Emails sent", p.emailsSent, p.emailFailures ? `${p.emailFailures} email step${p.emailFailures === 1 ? "" : "s"} failed` : "One per recipient", p.emailFailures ? "is-bad" : "", "emailsSent", "mail", "emails", deltaPill(pair, "emailsSent")),
+      tile("Report downloads", p.downloads, formats || "Excel and CSV from the dashboard", "", "downloads", "download", "downloads", deltaPill(pair, "downloads")),
       tile("Average audit time", fmtDuration(p.avgDurationSec), "Completed audits", "", "", "clock", "time"),
       tile("Scheduled runs", s.due ? `${s.ran} of ${s.due}` : "0", s.due ? `${s.missed} missed${s.failed ? ` · ${s.failed} failed` : ""}` : "None due", s.missed ? "is-bad" : "", "", "calendar", "sched")
     ].join("");
     document.querySelectorAll("#adminTiles strong[data-count]").forEach(el => countUp(el, Number(el.dataset.count)));
     $("schedulePeriodNote").textContent = PERIOD_LABELS[period];
+  }
+
+  /* ---------- Alerts strip ---------- */
+
+  // Everything here is worked out from the numbers already on the page.
+  function completedAudits() {
+    return (stats.recent || []).filter(i => i.event === "audit" && i.data && i.data.status !== "failed");
+  }
+
+  function buildAlerts() {
+    const alerts = [];
+    const recent = stats.recent || [];
+    const latestAny = recent.find(i => i.event === "audit");
+    const done = completedAudits();
+    const latest = done[0], before = done[1];
+
+    if (latestAny && latestAny.data.status === "failed") {
+      alerts.push({ tone: "is-bad", icon: "alert", title: "The last audit failed", detail: `${fmtDate(latestAny.at)} · ${String(latestAny.data.error || "The page could not be read.").slice(0, 140)}` });
+    }
+    if (latest) {
+      const d = latest.data, id = d.runId ? ` #${d.runId}` : "";
+      if (before && Number(before.data.total) > 0) {
+        const drop = (before.data.total - d.total) / before.data.total;
+        if (drop >= 0.2) {
+          alerts.push({ tone: "is-bad", icon: "alert", title: "Event count dropped", detail: `${before.data.total} → ${d.total} events (−${Math.round(drop * 100)}%) in audit${id}. The website page may have loaded only partly.` });
+        }
+      }
+      if (Number(d.expired) > 0) alerts.push({ tone: "is-warn", icon: "calendar", title: `${d.expired} expired event${d.expired === 1 ? "" : "s"}`, detail: `Found in the latest audit${id}.` });
+      if (Number(d.linkIssues) > 0) alerts.push({ tone: "is-warn", icon: "alert", title: `${d.linkIssues} broken registration link${d.linkIssues === 1 ? "" : "s"}`, detail: `Found in the latest audit${id}.` });
+      const ageDays = (Date.now() - new Date(latest.at).getTime()) / 864e5;
+      if (ageDays >= 7) alerts.push({ tone: "is-warn", icon: "clock", title: `No audit for ${Math.floor(ageDays)} days`, detail: `The last completed audit${id} ran on ${fmtDate(latest.at)}.` });
+    } else {
+      alerts.push({ tone: "is-info", icon: "audit", title: "No completed audit yet", detail: "Run an audit from the Audit workspace." });
+    }
+    const emailFailed = recent.find(i => i.event === "audit" && i.data && i.data.emailStatus === "failed");
+    if (emailFailed) alerts.push({ tone: "is-bad", icon: "mail", title: "A report email failed to send", detail: `Audit${emailFailed.data.runId ? ` #${emailFailed.data.runId}` : ""} on ${fmtDate(emailFailed.at)}.` });
+
+    const sch = stats.schedule || {};
+    const missed = sch.counts && sch.counts.all ? Number(sch.counts.all.missed) || 0 : 0;
+    if (missed > 0) alerts.push({ tone: "is-warn", icon: "calendar", title: `${missed} scheduled run${missed === 1 ? " was" : "s were"} missed`, detail: "See the Scheduled audits box below." });
+    if (!sch.current) alerts.push({ tone: "is-info", icon: "calendar", title: "No schedule saved", detail: "Scheduled audits and report emails are off." });
+
+    if (!alerts.some(a => a.tone === "is-bad" || a.tone === "is-warn")) {
+      alerts.unshift({ tone: "is-good", icon: "audit", title: "Everything looks healthy", detail: latest ? `The latest audit${latest.data.runId ? ` #${latest.data.runId}` : ""} found no issues.` : "No problems found." });
+    }
+    return alerts;
+  }
+
+  function renderAlerts() {
+    $("adminAlerts").innerHTML = buildAlerts().map(a => `
+      <div class="admin-alert ${a.tone}">
+        <span class="alert-ico">${ICON[a.icon] || ICON.dot}</span>
+        <div><b>${esc(a.title)}</b><span>${esc(a.detail)}</span></div>
+      </div>`).join("");
+  }
+
+  /* ---------- Website trends (one point per audit) ---------- */
+
+  function lineChart(container, points, { color, zeroBased = true, label }) {
+    const width = Math.max(220, container.clientWidth || 260), height = 118;
+    const pad = { top: 12, right: 10, bottom: 20, left: 10 };
+    const plotW = width - pad.left - pad.right, plotH = height - pad.top - pad.bottom;
+    const vals = points.map(p => p.v);
+    let lo = zeroBased ? 0 : Math.min(...vals), hi = Math.max(...vals, zeroBased ? 1 : lo + 1);
+    if (!zeroBased) { const span = Math.max(1, hi - lo); lo -= span * 0.2; hi += span * 0.2; }
+    if (zeroBased) hi = Math.max(1, hi) * 1.15;
+    const x = i => pad.left + (points.length === 1 ? plotW / 2 : (i / (points.length - 1)) * plotW);
+    const y = v => pad.top + plotH - ((v - lo) / (hi - lo)) * plotH;
+    const xy = points.map((p, i) => [Math.round(x(i) * 10) / 10, Math.round(y(p.v) * 10) / 10]);
+    const line = xy.map(p => p.join(",")).join(" ");
+    const area = `${xy[0][0]},${pad.top + plotH} ${line} ${xy[xy.length - 1][0]},${pad.top + plotH}`;
+    const last = xy[xy.length - 1];
+    let svg = `<svg class="trend-svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="${esc(label)} trend" style="--c:${color}">`;
+    svg += `<line class="t-base" x1="${pad.left}" x2="${width - pad.right}" y1="${pad.top + plotH}" y2="${pad.top + plotH}"/>`;
+    svg += `<polygon class="t-area" points="${area}"/><polyline class="t-line" points="${line}"/>`;
+    xy.forEach((p, i) => { svg += `<circle class="t-dot${i === xy.length - 1 ? " is-last" : ""}" cx="${p[0]}" cy="${p[1]}" r="${i === xy.length - 1 ? 4.2 : 2.6}"/>`; });
+    svg += `<text class="t-axis" x="${pad.left}" y="${height - 5}" text-anchor="start">${esc(points[0].tag)}</text>`;
+    svg += `<text class="t-axis" x="${width - pad.right}" y="${height - 5}" text-anchor="end">${esc(points[points.length - 1].tag)}</text>`;
+    const slot = plotW / Math.max(1, points.length);
+    xy.forEach((p, i) => { svg += `<rect class="t-hit" data-i="${i}" x="${p[0] - slot / 2}" y="0" width="${slot}" height="${height}"/>`; });
+    svg += `<circle class="t-ring" cx="${last[0]}" cy="${last[1]}" r="8"/></svg>`;
+    container.innerHTML = svg;
+    container.querySelectorAll(".t-hit").forEach(hit => {
+      const show = () => {
+        const pt = points[Number(hit.dataset.i)];
+        tooltip.innerHTML = pt.tip; tooltip.hidden = false;
+        const r = hit.getBoundingClientRect(), tw = tooltip.offsetWidth;
+        tooltip.style.left = `${Math.max(8, Math.min(window.innerWidth - tw - 8, r.left + r.width / 2 - tw / 2))}px`;
+        tooltip.style.top = `${Math.max(8, r.top - tooltip.offsetHeight - 4)}px`;
+      };
+      hit.addEventListener("mouseenter", show);
+      hit.addEventListener("mouseleave", () => { tooltip.hidden = true; });
+      hit.addEventListener("click", show);
+    });
+  }
+
+  function renderTrends() {
+    const audits = completedAudits().slice(0, 20).reverse(); // oldest to newest
+    const grid = $("trendGrid");
+    $("trendsNote").textContent = audits.length ? `Last ${audits.length} audit${audits.length === 1 ? "" : "s"}` : "";
+    if (audits.length < 2) {
+      grid.innerHTML = `<p class="muted trend-empty">A trend needs at least two completed audits.</p>`;
+      return;
+    }
+    const metrics = [
+      { key: "total", label: "Events on the page", color: "#1F8F62", zero: false, bad: false, num: d => Number(d.total) || 0 },
+      { key: "expired", label: "Expired events", color: "#D4574E", zero: true, bad: true, num: d => Number(d.expired) || 0 },
+      { key: "linkIssues", label: "Broken links", color: "#C2872B", zero: true, bad: true, num: d => Number(d.linkIssues) || 0 },
+      { key: "newCards", label: "New cards", color: "#6A5BD6", zero: true, bad: false, num: d => Number(d.newCards) || 0 }
+    ];
+    grid.innerHTML = metrics.map(m => {
+      const cur = m.num(audits[audits.length - 1].data), prev = m.num(audits[audits.length - 2].data);
+      const diff = cur - prev;
+      const tone = diff === 0 ? "is-flat" : (m.bad ? (diff > 0 ? "is-bad" : "is-good") : "is-flat");
+      const chip = diff === 0 ? "no change" : `${diff > 0 ? "▲" : "▼"} ${Math.abs(diff)} vs previous audit`;
+      return `<div class="trend-card" data-metric="${m.key}">
+        <div class="trend-top"><span class="trend-label">${esc(m.label)}</span><span class="tile-delta ${tone}">${chip}</span></div>
+        <strong class="trend-value">${cur}</strong>
+        <div class="trend-chart" id="trend-${m.key}"></div>
+      </div>`;
+    }).join("");
+    metrics.forEach(m => {
+      const points = audits.map(a => {
+        const d = a.data, id = d.runId ? `#${d.runId}` : fmtDate(a.at, false);
+        return { v: m.num(d), tag: id, tip: `<b>Audit ${esc(d.runId ? "#" + d.runId : "")}</b><br>${esc(fmtDate(a.at))}<br>${esc(m.label)}: ${m.num(d)}<br>${d.total ?? "?"} events · ${d.expired ?? 0} expired · ${d.linkIssues ?? 0} broken` };
+      });
+      lineChart($("trend-" + m.key), points, { color: m.color, zeroBased: m.zero, label: m.label });
+    });
   }
 
   /* ---------- Bar charts (SVG) ---------- */
@@ -619,7 +780,7 @@
   let resizeTimer = null;
   window.addEventListener("resize", () => {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { if (stats && !content.hidden) { renderAuditChart(); renderDownloads(); } }, 150);
+    resizeTimer = setTimeout(() => { if (stats && !content.hidden) { renderAuditChart(); renderTrends(); renderDownloads(); } }, 150);
   });
   document.addEventListener("scroll", () => { tooltip.hidden = true; }, { passive: true });
 
