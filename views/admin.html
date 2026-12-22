@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/dark.css" />
   <link rel="stylesheet" href="/admin.css" />
   <link rel="stylesheet" href="/header.css" />
+  <link rel="stylesheet" href="/admin-pro.css" />
   <script src="/festive.js"></script>
   <script src="/header.js" defer></script>
   <link rel="icon" type="image/gif" href="/assets/SP-Logo-Secondary.gif" />
@@ -97,21 +98,31 @@
 
     <!-- Unlocked -->
     <section id="adminContent" class="admin-content" hidden>
-      <div class="admin-panel admin-head">
-        <div>
-          <p class="eyebrow green">ADMIN</p>
+      <div class="admin-hero" id="adminHero">
+        <div class="admin-hero-main">
+          <p class="admin-hero-eyebrow"><i></i>ADMIN · OVERVIEW</p>
           <h2>Admin Dashboard</h2>
-          <p class="muted" id="adminSince"></p>
+          <p class="admin-hero-sub" id="adminSince"></p>
+          <div class="admin-hero-chips" id="heroChips"></div>
         </div>
-        <div class="admin-head-actions">
-          <button id="adminRefreshButton" class="secondary-button" type="button">Refresh</button>
-          <button id="adminPrintButton" class="secondary-button" type="button">Print</button>
+        <div class="admin-hero-side">
+          <div class="admin-head-actions">
+            <button id="adminRefreshButton" class="hero-btn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>
+              <span class="lbl">Refresh</span>
+            </button>
+            <button id="adminPrintButton" class="hero-btn" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+              <span class="lbl">Print</span>
+            </button>
+          </div>
+          <div class="admin-hero-last" id="heroLast"></div>
         </div>
       </div>
 
       <div class="admin-panel">
         <div class="admin-section-head">
-          <h3>Activity</h3>
+          <h3><span class="admin-h-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></span>Activity</h3>
           <div class="admin-pills" id="periodPills" role="group" aria-label="Period">
             <button type="button" data-period="today">Today</button>
             <button type="button" data-period="week">This week</button>
@@ -125,7 +136,7 @@
 
       <div class="admin-panel">
         <div class="admin-section-head">
-          <h3>Audits over time</h3>
+          <h3><span class="admin-h-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15v3M12 9v9M17 5v13"/></svg></span>Audits over time</h3>
           <div class="admin-pills" id="unitPills" role="group" aria-label="Chart period">
             <button type="button" data-unit="day" class="is-active">Days</button>
             <button type="button" data-unit="week">Weeks</button>
@@ -147,7 +158,7 @@
       <div class="admin-grid-2">
         <div class="admin-panel">
           <div class="admin-section-head">
-            <h3>Report downloads</h3>
+            <h3><span class="admin-h-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg></span>Report downloads</h3>
             <span class="muted admin-unit-note" id="downloadsUnitNote"></span>
           </div>
           <div class="admin-chart admin-chart-small" id="downloadChart"></div>
@@ -156,7 +167,7 @@
 
         <div class="admin-panel">
           <div class="admin-section-head">
-            <h3>Scheduled audits</h3>
+            <h3><span class="admin-h-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span>Scheduled audits</h3>
             <span class="muted admin-unit-note" id="schedulePeriodNote"></span>
           </div>
           <div id="scheduleBox"></div>
@@ -165,7 +176,7 @@
 
       <div class="admin-panel">
         <div class="admin-section-head">
-          <h3>Website status over time</h3>
+          <h3><span class="admin-h-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/></svg></span>Website status over time</h3>
           <span class="muted admin-unit-note">Numbers from the last audit in each period</span>
         </div>
         <div id="findingsTable"></div>
@@ -173,19 +184,25 @@
 
       <div class="admin-panel">
         <div class="admin-section-head">
-          <h3>Recent activity</h3>
+          <h3><span class="admin-h-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>Recent activity</h3>
           <span class="muted admin-unit-note">Latest 50 events</span>
         </div>
         <div class="admin-pills admin-activity-filter" id="activityPills" role="group" aria-label="Filter activity">
-          <button type="button" data-filter="all" class="is-active">All</button>
-          <button type="button" data-filter="audit">Audits</button>
-          <button type="button" data-filter="download">Downloads</button>
-          <button type="button" data-filter="schedule">Schedule</button>
-          <button type="button" data-filter="failed">Problems</button>
+          <button type="button" data-filter="all" class="is-active"><span>All</span><i></i></button>
+          <button type="button" data-filter="audit"><span>Audits</span><i></i></button>
+          <button type="button" data-filter="download"><span>Downloads</span><i></i></button>
+          <button type="button" data-filter="schedule"><span>Schedule</span><i></i></button>
+          <button type="button" data-filter="failed"><span>Problems</span><i></i></button>
         </div>
-        <ol class="admin-activity" id="recentList"></ol>
+        <ol class="admin-timeline" id="recentList"></ol>
       </div>
     </section>
+
+    <svg class="admin-defs" width="0" height="0" aria-hidden="true" focusable="false"><defs>
+      <linearGradient id="gradManual" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3CBF8A"/><stop offset="1" stop-color="#17744F"/></linearGradient>
+      <linearGradient id="gradScheduled" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#EDB65A"/><stop offset="1" stop-color="#B07418"/></linearGradient>
+      <linearGradient id="gradDownloads" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5BA8F5"/><stop offset="1" stop-color="#1B5DB0"/></linearGradient>
+    </defs></svg>
 
     <div id="adminTooltip" class="admin-tooltip" role="tooltip" hidden></div>
   </main>
