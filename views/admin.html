@@ -176,6 +176,13 @@
           <h3>Recent activity</h3>
           <span class="muted admin-unit-note">Latest 50 events</span>
         </div>
+        <div class="admin-pills admin-activity-filter" id="activityPills" role="group" aria-label="Filter activity">
+          <button type="button" data-filter="all" class="is-active">All</button>
+          <button type="button" data-filter="audit">Audits</button>
+          <button type="button" data-filter="download">Downloads</button>
+          <button type="button" data-filter="schedule">Schedule</button>
+          <button type="button" data-filter="failed">Problems</button>
+        </div>
         <ol class="admin-activity" id="recentList"></ol>
       </div>
     </section>

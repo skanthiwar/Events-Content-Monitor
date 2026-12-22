@@ -722,3 +722,41 @@ html[data-theme="dark"] .admin-message.is-info { color: #6CCB9A; }
 
   .admin-panel { box-shadow: none !important; break-inside: avoid; }
 }
+
+
+/* =========================================================
+   UI refresh (display only): sparkline tiles, activity filter
+   and type icons. Revert by deleting this block.
+   ========================================================= */
+.admin-tile { position: relative; overflow: hidden; border-radius: 14px; padding: 15px 16px 14px; transition: box-shadow 160ms ease, transform 160ms ease; }
+.admin-tile:hover { box-shadow: 0 8px 20px rgba(6, 78, 55, 0.1); transform: translateY(-1px); }
+.admin-spark { display: block; width: 100%; height: 26px; margin-top: 6px; overflow: visible; }
+.admin-spark .spark-area { fill: var(--adm-manual); opacity: 0.12; }
+.admin-spark .spark-line { fill: none; stroke: var(--adm-manual); stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.admin-spark .spark-dot { fill: var(--adm-manual); }
+.admin-tile.is-bad .admin-spark .spark-area { fill: var(--adm-red); }
+.admin-tile.is-bad .admin-spark .spark-line { stroke: var(--adm-red); }
+.admin-tile.is-bad .admin-spark .spark-dot { fill: var(--adm-red); }
+
+.admin-activity-filter { margin: 0 0 8px; flex-wrap: wrap; }
+
+.admin-activity li { align-items: center; padding: 11px 6px; border-radius: 10px; transition: background 140ms ease; }
+.admin-activity li:hover { background: var(--adm-soft); }
+.admin-act-icon {
+  width: 28px; height: 28px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 13px; font-weight: 700; line-height: 1;
+  background: #E4F3EA; color: #0B6B49;
+}
+.admin-activity li.act-download .admin-act-icon { background: #E3EEFB; color: #1F62B8; }
+.admin-activity li.act-schedule .admin-act-icon { background: #FBF1DD; color: #8A5A12; }
+.admin-activity li.is-bad .admin-act-icon { background: var(--adm-red-bg); color: var(--adm-red); }
+html[data-theme="dark"] .admin-act-icon { background: rgba(47, 163, 111, 0.18); color: #7FD6A8; }
+html[data-theme="dark"] .admin-activity li.act-download .admin-act-icon { background: rgba(37, 125, 224, 0.2); color: #8DBDF5; }
+html[data-theme="dark"] .admin-activity li.act-schedule .admin-act-icon { background: rgba(194, 135, 43, 0.2); color: #E8C27A; }
+html[data-theme="dark"] .admin-activity li.is-bad .admin-act-icon { background: rgba(224, 96, 88, 0.2); color: #F0A39D; }
+
+@media (prefers-reduced-motion: reduce) { .admin-tile, .admin-activity li { transition: none; } .admin-tile:hover { transform: none; } }
+
+/* Long activity lists scroll inside the card instead of stretching the page */
+.admin-activity { max-height: 560px; overflow-y: auto; overscroll-behavior: contain; padding-right: 4px; }

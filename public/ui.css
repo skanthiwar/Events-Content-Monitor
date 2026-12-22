@@ -1,0 +1,248 @@
+/* =========================================================
+   Dashboard UI refresh: one consistent look that matches the
+   new header (slimmer hero, matching cards, headings, buttons,
+   tidier latest-audit block and schedule form).
+
+   Visual only. It changes no behaviour, ids or audit logic.
+   To revert: delete this file and its <link> in views/index.html.
+   ========================================================= */
+
+/* ---------- Shared rhythm ---------- */
+html body .app-shell { gap: 22px; }
+
+/* ---------- 1. Slimmer hero ---------- */
+html body .intro {
+  min-height: 0;
+  padding: 24px 34px;
+  gap: 16px 28px;
+  border-radius: 20px;
+}
+html body .intro h2 {
+  margin: 0 0 8px;
+  font-size: clamp(26px, 2.6vw, 38px);
+}
+html body .intro-label { margin-bottom: 10px; }
+html body .intro-copy { max-width: 860px; line-height: 1.6; }
+html body .intro-points { margin-top: 12px; }
+/* The decorative preview card is shrunk so it no longer sets the hero height */
+html body .intro-visual {
+  transform: scale(0.72);
+  transform-origin: right center;
+  margin: -40px -26px -40px 0;
+}
+@media (max-width: 960px) {
+  html body .intro-visual { display: none; }
+  html body .intro { padding: 22px 22px; }
+}
+
+/* ---------- Cards: one radius, one border, one shadow ---------- */
+html body .scan-panel,
+html body .schedule-panel,
+html body .history-panel,
+html body .results-section,
+html body .app-footer {
+  border-radius: 20px;
+}
+html body .scan-panel,
+html body .schedule-panel,
+html body .history-panel {
+  padding: 28px 30px;
+}
+
+/* ---------- Headings: one scale for every section ---------- */
+html body .section-heading h2,
+html body .schedule-heading h2,
+html body .history-heading h2,
+html body .results-heading h2 {
+  font-family: var(--font-heading);
+  font-weight: 600;
+  font-size: clamp(22px, 2vw, 28px);
+  line-height: 1.2;
+  letter-spacing: -0.2px;
+}
+html body .section-heading,
+html body .schedule-heading,
+html body .history-heading { margin-bottom: 22px; }
+
+/* ---------- Primary buttons match the header ---------- */
+html body #scanButton,
+html body #saveScheduleButton {
+  border: 0;
+  border-radius: 14px;
+  color: #FFFFFF;
+  background: linear-gradient(135deg, #064E37 0%, #0B6B49 100%);
+  box-shadow: 0 6px 16px rgba(6, 78, 55, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  transition: box-shadow 160ms ease, transform 160ms ease, filter 160ms ease;
+}
+html body #scanButton:hover:not(:disabled),
+html body #saveScheduleButton:hover:not(:disabled) {
+  color: #FFFFFF;
+  background: linear-gradient(135deg, #064E37 0%, #0B6B49 100%);
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+  box-shadow: 0 10px 22px rgba(6, 78, 55, 0.34), 0 0 0 3px rgba(163, 230, 107, 0.22);
+}
+html body #scanButton:active:not(:disabled),
+html body #saveScheduleButton:active:not(:disabled) { transform: translateY(0); }
+html body #scanButton:focus-visible,
+html body #saveScheduleButton:focus-visible {
+  outline: 0;
+  box-shadow: 0 0 0 3px rgba(163, 230, 107, 0.55), 0 6px 16px rgba(6, 78, 55, 0.28);
+}
+
+/* Secondary buttons: same shape everywhere */
+html body .secondary-button {
+  border-radius: 12px;
+  font-weight: 600;
+}
+
+/* ---------- Inputs: one height and focus style ---------- */
+html body .url-row input,
+html body .schedule-field input,
+html body .schedule-field select {
+  border-radius: 12px;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+html body .url-row input:focus,
+html body .schedule-field input:focus,
+html body .schedule-field select:focus,
+html body .gmail-email-box:focus-within {
+  border-color: #0B6B49;
+  box-shadow: 0 0 0 3px rgba(11, 107, 73, 0.16);
+  outline: 0;
+}
+
+/* ---------- 3. Latest audit + completion messages ---------- */
+html body .last-audit-card {
+  margin-top: 16px;
+  padding: 18px 20px;
+  border-radius: 16px;
+}
+html body .last-audit-stats span {
+  border-radius: 999px;
+}
+html body .scan-notice,
+html body .schedule-notice {
+  border-radius: 14px;
+}
+
+/* The "Audit complete" message reads as a clear success card */
+html body .scan-message .audit-complete-banner,
+html body .audit-complete-banner {
+  border-radius: 16px;
+}
+
+/* ---------- 4. Schedule form: grouped and calmer ---------- */
+html body .schedule-form {
+  padding: 16px 14px 18px;
+  gap: 16px 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+html:not([data-theme="dark"]) body .schedule-form {
+  background: linear-gradient(180deg, #F8FBF8 0%, #F3F8F4 100%);
+}
+html body .schedule-field select { font-size: 14px; text-overflow: ellipsis; }
+html body .schedule-field label {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+html body .schedule-actions { margin-top: 18px; gap: 10px; }
+html body .schedule-status {
+  min-height: 32px;
+  padding: 6px 13px;
+  font-size: 11.5px;
+  letter-spacing: 0.3px;
+}
+
+/* ---------- Mobile ---------- */
+@media (max-width: 640px) {
+  html body .app-shell { width: min(100% - 24px, 1480px); gap: 16px; }
+  html body .scan-panel,
+  html body .schedule-panel,
+  html body .history-panel { padding: 20px 18px; }
+  html body .schedule-form { padding: 14px; }
+  html body .intro { padding: 20px 18px; }
+  html body .url-row #scanButton { width: 100%; justify-content: center; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html body #scanButton,
+  html body #saveScheduleButton,
+  html body .url-row input,
+  html body .schedule-field input,
+  html body .schedule-field select { transition: none; }
+  html body #scanButton:hover:not(:disabled),
+  html body #saveScheduleButton:hover:not(:disabled) { transform: none; }
+}
+
+@media print { html body .intro-visual { display: none; } }
+
+/* ---------- Popups (event details + screenshot) ----------
+   The box no longer scrolls as a whole. The title bar stays put and only the
+   content scrolls, with a slim rounded scrollbar that sits inside the corners. */
+html body .event-modal {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;          /* the rounded corners clip everything inside */
+  border-radius: 20px;
+}
+html body .event-modal-header {
+  position: static;
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 16px 20px 12px 24px;
+}
+html body .event-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 16px 20px 22px 24px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(11, 107, 73, 0.45) transparent;
+  scrollbar-gutter: stable;
+}
+html body .event-modal-body::-webkit-scrollbar { width: 10px; }
+html body .event-modal-body::-webkit-scrollbar-track { background: transparent; margin: 8px 0; }
+html body .event-modal-body::-webkit-scrollbar-thumb {
+  background: rgba(11, 107, 73, 0.4);
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
+html body .event-modal-body::-webkit-scrollbar-thumb:hover {
+  background: rgba(11, 107, 73, 0.65);
+  background-clip: padding-box;
+  border: 3px solid transparent;
+}
+html[data-theme="dark"] body .event-modal-body {
+  scrollbar-color: rgba(163, 230, 107, 0.4) transparent;
+}
+html[data-theme="dark"] body .event-modal-body::-webkit-scrollbar-thumb { background: rgba(163, 230, 107, 0.4); background-clip: padding-box; }
+
+/* Screenshot popup: the picture scrolls inside its own frame */
+html body .event-screenshot-modal .event-modal-body {
+  overflow: hidden;
+  padding: 0 18px 18px;
+}
+html body .event-screenshot-image-wrap {
+  border-radius: 14px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(11, 107, 73, 0.45) transparent;
+}
+html body .event-modal-close { flex: 0 0 auto; }
+
+@media (max-width: 640px) {
+  html body .event-modal { border-radius: 18px; }
+  html body .event-modal-header { padding: 14px 14px 10px 18px; }
+  html body .event-modal-body { padding: 14px 14px 18px 18px; }
+  html body .event-screenshot-modal .event-modal-body { padding: 0 12px 12px; }
+}

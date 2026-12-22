@@ -211,8 +211,19 @@
     document.querySelectorAll("#unitPills button").forEach(b => b.classList.toggle("is-active", b.dataset.unit === unit));
   }
 
-  function tile(label, value, sub = "", tone = "") {
-    return `<div class="admin-tile ${tone}"><span class="admin-tile-label">${esc(label)}</span><strong>${esc(value)}</strong>${sub ? `<em>${sub}</em>` : ""}</div>`;
+  // Tiny trend line for a tile: the last 14 days of one daily number.
+  function sparkline(key) {
+    const days = ((stats.series && stats.series.day) || []).slice(-14).map(b => Number(b[key]) || 0);
+    if (days.length < 2 || !days.some(n => n > 0)) return "";
+    const w = 96, h = 26, max = Math.max(...days, 1);
+    const pts = days.map((n, i) => [Math.round((i / (days.length - 1)) * w * 10) / 10, Math.round((h - 3 - (n / max) * (h - 6)) * 10) / 10]);
+    const line = pts.map(p => p.join(",")).join(" ");
+    const area = `0,${h} ${line} ${w},${h}`;
+    return `<svg class="admin-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><polygon points="${area}" class="spark-area"/><polyline points="${line}" class="spark-line"/><circle cx="${pts[pts.length - 1][0]}" cy="${pts[pts.length - 1][1]}" r="2.4" class="spark-dot"/></svg>`;
+  }
+
+  function tile(label, value, sub = "", tone = "", sparkKey = "") {
+    return `<div class="admin-tile ${tone}"><span class="admin-tile-label">${esc(label)}</span><strong>${esc(value)}</strong>${sub ? `<em>${sub}</em>` : ""}${sparkKey ? sparkline(sparkKey) : ""}</div>`;
   }
 
   function renderTiles() {
@@ -221,10 +232,10 @@
     const formats = Object.entries(p.downloadsByFormat || {})
       .map(([f, n]) => `${esc(FORMAT_LABELS[f] || f)} ${n}`).join(" · ");
     $("adminTiles").innerHTML = [
-      tile("Audits done", p.audits, `${p.manual} manual · ${p.scheduled} scheduled`),
-      tile("Failed audits", p.failed, p.failed ? "Could not read the page" : "None", p.failed ? "is-bad" : ""),
-      tile("Emails sent", p.emailsSent, p.emailFailures ? `${p.emailFailures} email step${p.emailFailures === 1 ? "" : "s"} failed` : "One per recipient", p.emailFailures ? "is-bad" : ""),
-      tile("Report downloads", p.downloads, formats || "Excel and CSV from the dashboard"),
+      tile("Audits done", p.audits, `${p.manual} manual · ${p.scheduled} scheduled`, "", "audits"),
+      tile("Failed audits", p.failed, p.failed ? "Could not read the page" : "None", p.failed ? "is-bad" : "", "failed"),
+      tile("Emails sent", p.emailsSent, p.emailFailures ? `${p.emailFailures} email step${p.emailFailures === 1 ? "" : "s"} failed` : "One per recipient", p.emailFailures ? "is-bad" : "", "emailsSent"),
+      tile("Report downloads", p.downloads, formats || "Excel and CSV from the dashboard", "", "downloads"),
       tile("Average audit time", fmtDuration(p.avgDurationSec), "Completed audits"),
       tile("Scheduled runs", s.due ? `${s.ran} of ${s.due}` : "0", s.due ? `${s.missed} missed${s.failed ? ` · ${s.failed} failed` : ""}` : "None due", s.missed ? "is-bad" : "")
     ].join("");
@@ -416,17 +427,32 @@
     return { icon: "•", tone: "", text: esc(item.event), sub: "" };
   }
 
+  let activityFilter = "all";
+
   function renderRecent() {
-    const list = stats.recent;
+    const all = stats.recent;
+    const list = all.filter(item => {
+      if (activityFilter === "all") return true;
+      if (activityFilter === "failed") return describeActivity(item).tone === "is-bad";
+      return item.event === activityFilter;
+    });
+    document.querySelectorAll("#activityPills button").forEach(b => b.classList.toggle("is-active", b.dataset.filter === activityFilter));
     $("recentList").innerHTML = list.length
       ? list.map(item => {
           const a = describeActivity(item);
-          return `<li class="${a.tone}"><span class="admin-act-icon" aria-hidden="true">${a.icon}</span><div><b>${a.text}</b>${a.sub ? `<span>${a.sub}</span>` : ""}</div><time>${esc(fmtDate(item.at))}</time></li>`;
+          return `<li class="${a.tone} act-${esc(item.event)}"><span class="admin-act-icon" aria-hidden="true">${a.icon}</span><div><b>${a.text}</b>${a.sub ? `<span>${a.sub}</span>` : ""}</div><time>${esc(fmtDate(item.at))}</time></li>`;
         }).join("")
-      : `<li class="is-empty">No activity yet.</li>`;
+      : `<li class="is-empty">${all.length ? "Nothing matches this filter." : "No activity yet."}</li>`;
   }
 
   /* ---------- Controls ---------- */
+
+  $("activityPills").addEventListener("click", event => {
+    const button = event.target.closest("[data-filter]");
+    if (!button || !stats) return;
+    activityFilter = button.dataset.filter;
+    renderRecent();
+  });
 
   $("periodPills").addEventListener("click", event => {
     const button = event.target.closest("[data-period]");
