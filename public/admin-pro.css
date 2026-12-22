@@ -436,7 +436,7 @@ html[data-theme="dark"] .num-pill.is-plum { background: rgba(210, 182, 239, 0.14
   padding: 0 6px 0 0;
   max-height: 640px;
   overflow-y: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior: auto; /* lets the wheel continue to the page at the top and bottom of the list */
   scrollbar-width: thin;
   scrollbar-color: rgba(11, 99, 67, 0.4) transparent;
 }
