@@ -1909,6 +1909,34 @@ async function releaseManualScan(claim) {
   }
 }
 
+// True while a manual audit is running (this server, or on Postgres any server).
+async function isManualScanRunning() {
+  const now = Date.now();
+  if (manualScanClaim && now - manualScanClaim.at < MANUAL_SCAN_CLAIM_TTL_SECONDS * 1000) return true;
+  if (!pgPool) return false;
+  try {
+    await initSupabaseSchema();
+    const r = await dbQuery(
+      `SELECT 1 FROM monitor_state WHERE state_key = $1
+         AND updated_at > NOW() - ($2::double precision * INTERVAL '1 second')`,
+      [MANUAL_SCAN_CLAIM_KEY, MANUAL_SCAN_CLAIM_TTL_SECONDS]
+    );
+    return r.rowCount > 0;
+  } catch {
+    return false; // never block the schedule because of the guard itself
+  }
+}
+
+// A due scheduled audit lets a manual audit that is already running finish
+// first. Waits at most maxMs (kept well under the 300 s function limit), then
+// runs anyway, so the schedule can never be held up for long.
+async function waitForManualScan(maxMs = 75000) {
+  const until = Date.now() + maxMs;
+  while (Date.now() < until && await isManualScanRunning()) {
+    await new Promise(resolve => setTimeout(resolve, 2000));
+  }
+}
+
 app.post("/api/scan", async (req, res) => {
   if (await isScheduledScanRunning()) {
     return res.status(409).json({
@@ -1931,6 +1959,14 @@ app.post("/api/scan", async (req, res) => {
     res.set("Retry-After", "30");
     return res.status(429).json({
       error: "An audit is already running. Please wait for it to finish, then try again."
+    });
+  }
+
+  // A scheduled audit may have started while this request was claiming.
+  if (await isScheduledScanRunning()) {
+    await releaseManualScan(manualClaim);
+    return res.status(409).json({
+      error: "A scheduled audit is currently running. Manual scanning will unlock as soon as the automated audit finishes."
     });
   }
 
@@ -3493,7 +3529,7 @@ async function emailScheduledFailure(settings, errorMessage, startedAtIso) {
 
 // A scheduled run that has been "running" longer than this was killed by
 // the Vercel time limit (or a crash) and must not lock the UI forever.
-const STALE_RUNNING_MS = 10 * 60 * 1000;
+const STALE_RUNNING_MS = 6 * 60 * 1000;
 
 // How late a cron ping may arrive and still start the scheduled run.
 // GitHub Actions schedules are often delayed by 5–30 minutes.
@@ -4032,6 +4068,9 @@ async function runScheduledScan(schedule = savedSchedule, meta = {}) {
   let scanSummary = null;
 
   let scanFinished = false;
+  // New manual audits are already refused (running state saved above); let one
+  // that is mid-way finish first. The timing below starts after this wait.
+  await waitForManualScan().catch(() => {});
   const scanStartedMs = Date.now();
   let scanResults = null;
   let scanDurationMs = null;

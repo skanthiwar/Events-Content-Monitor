@@ -399,10 +399,13 @@ function syncManualScanLock() {
   if (scanMessage) {
     if (locked) {
       scanMessage.className = "scan-message";
-      scanMessage.textContent = "Scheduled audit is running. Manual scanning is temporarily locked until it finishes.";
+      scanMessage.textContent = queuedManualScan
+        ? QUEUED_SCAN_MESSAGE
+        : "Scheduled audit is running. Manual scanning is temporarily locked until it finishes.";
     } else if (
       scanMessage.textContent ===
-      "Scheduled audit is running. Manual scanning is temporarily locked until it finishes."
+        "Scheduled audit is running. Manual scanning is temporarily locked until it finishes." ||
+      scanMessage.textContent === QUEUED_SCAN_MESSAGE
     ) {
       scanMessage.textContent = "";
       scanMessage.className = "scan-message";
@@ -3215,9 +3218,28 @@ function setScheduleActiveState(active) {
   scheduleIsActive = Boolean(active);
 }
 
+// A manual click that arrived just as a scheduled audit started is kept here
+// and started automatically when the scheduled audit finishes.
+let queuedManualScan = false;
+const QUEUED_SCAN_MESSAGE =
+  "A scheduled audit is running. Your audit will start automatically when it finishes.";
+
+function queueManualScan() {
+  queuedManualScan = true;
+  if (scanMessage) {
+    scanMessage.textContent = QUEUED_SCAN_MESSAGE;
+    scanMessage.className = "scan-message";
+  }
+}
+
 function setScheduledScanRunning(running) {
+  const wasRunning = scheduledScanRunning;
   scheduledScanRunning = Boolean(running);
   syncManualScanLock();
+  if (wasRunning && !scheduledScanRunning && queuedManualScan) {
+    queuedManualScan = false;
+    if (!manualScanInProgress) setTimeout(() => scanButton?.click(), 300);
+  }
 }
 
 function clearModernEmailStatusCard() {
@@ -3820,6 +3842,7 @@ scanButton?.addEventListener("click", async () => {
   scanButton.disabled = true;
   await pollLatestScheduledScan();
   if (scheduledScanRunning) {
+    queueManualScan();
     return;
   }
 
@@ -3850,6 +3873,8 @@ scanButton?.addEventListener("click", async () => {
     if (response.status === 409) {
       // The server says a scheduled audit is running: lock the button now.
       scheduledScanRunning = true;
+      queueManualScan();
+      return;
     }
 
     if (!response.ok) {
@@ -4494,7 +4519,14 @@ async function startApp() {
   showLoadingPlaceholders();
   await loadHistory();
   openRunFromUrl();
-  setInterval(pollLatestScheduledScan, 5000);
+  // Poll faster while a scheduled audit is running, so the manual button
+  // locks and unlocks within a second or two.
+  (function schedulePoll() {
+    setTimeout(async () => {
+      await pollLatestScheduledScan();
+      schedulePoll();
+    }, scheduledScanRunning ? 1500 : 3000);
+  })();
 }
 
 startApp();
