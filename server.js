@@ -1841,6 +1841,74 @@ async function scanPage(pageUrl) {
    MANUAL SCAN API (BLOCKED ONLY WHILE SCHEDULED SCAN IS RUNNING)
 ========================================================= */
 
+/**
+ * Guard: only one manual audit at a time.
+ * - In this process a simple flag is used.
+ * - With a database (Vercel) the claim is a row in monitor_state, taken
+ *   atomically, so two requests on different servers cannot both start.
+ * - The claim expires after a few minutes, so a crashed or timed-out audit
+ *   can never block new audits for long.
+ * - If the guard itself fails (for example a database hiccup) the audit still
+ *   runs: the guard may never stop a legitimate audit because of its own error.
+ */
+const MANUAL_SCAN_CLAIM_KEY = "manual_scan_claim";
+const MANUAL_SCAN_CLAIM_TTL_SECONDS = 360; // longer than the 300 s function limit
+let manualScanClaim = null;
+
+async function claimManualScan() {
+  const now = Date.now();
+  if (manualScanClaim && now - manualScanClaim.at < MANUAL_SCAN_CLAIM_TTL_SECONDS * 1000) {
+    return null;
+  }
+
+  // Set before any await so two requests in the same moment cannot both pass.
+  const claim = { token: crypto.randomUUID(), at: now };
+  manualScanClaim = claim;
+
+  if (pgPool) {
+    try {
+      await initSupabaseSchema();
+      const result = await dbQuery(
+        `
+          INSERT INTO monitor_state (state_key, payload, updated_at)
+          VALUES ($1, $2::jsonb, NOW())
+          ON CONFLICT (state_key)
+          DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()
+          WHERE monitor_state.updated_at < NOW() - ($3::double precision * INTERVAL '1 second')
+          RETURNING state_key
+        `,
+        [
+          MANUAL_SCAN_CLAIM_KEY,
+          JSON.stringify({ token: claim.token, claimedAt: new Date(now).toISOString() }),
+          MANUAL_SCAN_CLAIM_TTL_SECONDS
+        ]
+      );
+      if (result.rowCount === 0) {
+        manualScanClaim = null;
+        return null; // another server is running a manual audit right now
+      }
+    } catch (error) {
+      console.warn("Manual audit guard unavailable, continuing without it:", error.message);
+    }
+  }
+
+  return claim;
+}
+
+async function releaseManualScan(claim) {
+  if (!claim) return;
+  if (manualScanClaim && manualScanClaim.token === claim.token) manualScanClaim = null;
+  if (!pgPool) return;
+  try {
+    await dbQuery(
+      `DELETE FROM monitor_state WHERE state_key = $1 AND payload->>'token' = $2`,
+      [MANUAL_SCAN_CLAIM_KEY, claim.token]
+    );
+  } catch (error) {
+    console.warn("Could not release the manual audit guard (it expires by itself):", error.message);
+  }
+}
+
 app.post("/api/scan", async (req, res) => {
   if (await isScheduledScanRunning()) {
     return res.status(409).json({
@@ -1855,6 +1923,14 @@ app.post("/api/scan", async (req, res) => {
   if (validationError) {
     return res.status(400).json({
       error: validationError
+    });
+  }
+
+  const manualClaim = await claimManualScan();
+  if (!manualClaim) {
+    res.set("Retry-After", "30");
+    return res.status(429).json({
+      error: "An audit is already running. Please wait for it to finish, then try again."
     });
   }
 
@@ -1878,6 +1954,8 @@ app.post("/api/scan", async (req, res) => {
       error: `The page could not be scanned: ${error.message}`,
       details: error.message
     });
+  } finally {
+    await releaseManualScan(manualClaim);
   }
 });
 
