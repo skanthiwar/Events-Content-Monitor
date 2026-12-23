@@ -279,6 +279,10 @@ shortcut that starts an audit.
   its saved report and its old number (newer audits move up by one, "compared to"
   references are repointed). It shows a preview first, is refused while an audit
   is running, and each backup can be restored once.
+  **Delete forever** (trash icon on an entry) removes one backup for good, and
+  **Empty list** removes them all, each after a confirmation. Only the backup
+  copies are deleted; the audit history and the statistics are not changed, but
+  the entry can no longer be restored.
 - Counts come from a separate **activity log** that is never trimmed, so the
   totals keep growing even though Recent Audits keeps only the last 10. When
   the log starts, it copies in the audits already in history. Downloads and
@@ -587,6 +591,7 @@ schedule immediately.
 | `GET /api/admin/stats` | Totals per period, chart data, scheduled runs (due / ran / failed / missed) and recent activity. Returns `403` without the admin unlock. |
 | `POST /api/admin/activity/remove` | Remove one activity entry. Body: `{ "id": 123 }` returns a preview and changes nothing; add `"confirm": true` to remove it (see *Remove an entry*). Admin unlock required; `409` while an audit is running. |
 | `GET /api/admin/activity/removed` | The removed entries that can still be restored (newest first). Admin unlock required. |
+| `POST /api/admin/activity/discard` | Delete removal backups for good. Body: `{ "id": "<backup id>" }` or `{ "all": true }`; returns a count preview, add `"confirm": true` to delete. Admin unlock required. |
 | `POST /api/admin/activity/restore` | Restore a removed entry. Body: `{ "id": "<backup id>" }` returns a preview; add `"confirm": true` to restore. Admin unlock required; `409` while an audit is running. |
 
 When `APP_PASSWORD` is set, every `/api/` route except login, logout, session,

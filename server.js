@@ -5309,6 +5309,10 @@ async function saveRemovalBackup(tx, payload) {
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `removed-${stamp.replace(/[:.]/g, "-")}.json`);
   fs.writeFileSync(file, JSON.stringify(payload));
+  try {
+    const old = fs.readdirSync(dir).filter(f => /^removed-.*\.json$/.test(f)).sort().reverse().slice(DELETE_BACKUPS_KEPT);
+    for (const f of old) fs.unlinkSync(path.join(dir, f));
+  } catch {}
   return path.relative(BASE_DIR, file);
 }
 
@@ -5658,6 +5662,39 @@ app.get("/api/admin/activity/removed", async (req, res) => {
   } catch (error) {
     console.error("Listing removed entries failed:", error.message);
     return res.status(500).json({ error: `The removed entries could not be loaded: ${error.message}` });
+  }
+});
+
+// Delete backups for good ("Delete forever" / "Empty list"). Only the backup
+// copies go; the audit history and the statistics are not touched.
+app.post("/api/admin/activity/discard", async (req, res) => {
+  if (!adminGate(req, res)) return;
+  const all = req.body?.all === true;
+  const id = String(req.body?.id || "");
+  if (!all && !BACKUP_ID_PATTERN.test(id)) return res.status(400).json({ error: "Missing entry." });
+  const confirmed = req.body?.confirm === true;
+  try {
+    const listed = await listRemovalBackups();
+    const targets = all ? listed : listed.filter(b => b.id === id);
+    if (!targets.length) return res.status(404).json({ error: "That backup no longer exists. Refresh the page." });
+    if (!confirmed) return res.json({ preview: { count: targets.length } });
+
+    let deleted = 0;
+    if (pgPool) {
+      await initSupabaseSchema();
+      for (const b of targets) {
+        deleted += (await dbQuery(`DELETE FROM monitor_state WHERE state_key = $1`, [`admin_removed_${b.id}`])).rowCount;
+      }
+    } else {
+      for (const b of targets) {
+        try { fs.unlinkSync(backupFilePath(b.id)); deleted += 1; } catch {}
+      }
+    }
+    console.log(`Admin deleted ${deleted} removal backup(s) for good.`);
+    return res.json({ success: true, deleted });
+  } catch (error) {
+    console.error("Deleting removal backups failed:", error.message);
+    return res.status(500).json({ error: `Nothing was deleted. ${error.message}` });
   }
 });
 
