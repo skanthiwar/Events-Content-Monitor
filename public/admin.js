@@ -757,45 +757,39 @@
         <span class="removed-what">${a.title}<small>${esc(fmtDate(first.at))}${esc(extra)} · removed ${esc(ago(b.removedAt))}</small></span>
         <button type="button" class="adm-btn-ghost removed-restore" data-restore="${esc(b.id)}">Restore</button>
         <button type="button" class="removed-forget" data-forget="${esc(b.id)}" title="Delete forever" aria-label="Delete forever">${ICON.trash}</button></li>`;
-    }).join("") + `<li class="removed-foot"><button type="button" class="removed-empty" data-forget-all="1">Empty list</button></li>`;
+    }).join("");
   }
 
   $("removedList").addEventListener("click", event => {
     const button = event.target.closest("[data-restore]");
     if (button) return openRestoreDialog(button.dataset.restore);
     const forget = event.target.closest("[data-forget]");
-    if (forget) return openDiscardDialog(forget.dataset.forget);
-    if (event.target.closest("[data-forget-all]")) openDiscardDialog(null);
+    if (forget) openDiscardDialog(forget.dataset.forget);
   });
 
-  // Delete a backup for good (one entry, or the whole list).
+  // Delete one backup for good.
   async function openDiscardDialog(backupId) {
     closeRemoveDialog();
-    const all = backupId == null;
-    const item = all ? null : removedItems.find(b => b.id === backupId);
-    if (!all && !item) return;
+    const item = removedItems.find(b => b.id === backupId);
+    if (!item) return;
     const box = document.createElement("div");
     box.id = "removeDialog";
     box.className = "adm-modal";
     box.setAttribute("role", "dialog");
     box.setAttribute("aria-modal", "true");
-    let what = "";
-    if (item) {
-      const first = item.entries[0] || { event: "", at: item.removedAt, data: {} };
-      const a = describeActivity(first);
-      what = `<p class="adm-modal-what"><span class="tl-node-mini ${a.tone}">${ICON[a.icon]}</span><span>${a.title}<small>${esc(fmtDate(first.at))}</small></span></p>`;
-    }
-    const n = all ? removedItems.length : 1;
+    const first = item.entries[0] || { event: "", at: item.removedAt, data: {} };
+    const a = describeActivity(first);
+    const what = `<p class="adm-modal-what"><span class="tl-node-mini ${a.tone}">${ICON[a.icon]}</span><span>${a.title}<small>${esc(fmtDate(first.at))}</small></span></p>`;
     box.innerHTML = `<div class="adm-modal-card">
-      <h3>${all ? "Empty the removed list?" : "Delete this backup forever?"}</h3>${what}
+      <h3>Delete this backup forever?</h3>${what}
       <div class="adm-modal-body"><ul>
-        <li>${all ? `All ${n} backup${n === 1 ? "" : "s"} in this list ${n === 1 ? "is" : "are"} deleted for good.` : "This backup is deleted for good."}</li>
-        <li>Afterwards ${all ? "these entries" : "this entry"} <b>cannot be restored</b>.</li>
+        <li>This backup is deleted for good.</li>
+        <li>Afterwards this entry <b>cannot be restored</b>.</li>
         <li>The audit history and the statistics are not changed.</li></ul>
         <p class="adm-modal-error" id="discardError" hidden></p></div>
       <div class="adm-modal-actions">
         <button type="button" class="adm-btn-ghost" id="removeCancel">Cancel</button>
-        <button type="button" class="adm-btn-danger" id="removeConfirm">${all ? "Empty list" : "Delete forever"}</button>
+        <button type="button" class="adm-btn-danger" id="removeConfirm">Delete forever</button>
       </div></div>`;
     document.body.appendChild(box);
     document.addEventListener("keydown", removeDialogKey);
@@ -810,7 +804,7 @@
         const { response, data } = await api("/api/admin/activity/discard", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(all ? { all: true, confirm: true } : { id: backupId, confirm: true })
+          body: JSON.stringify({ id: backupId, confirm: true })
         });
         if (!response.ok) {
           const err = box.querySelector("#discardError");

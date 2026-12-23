@@ -756,14 +756,10 @@ html body .adm-modal .adm-btn-primary:disabled { opacity: 0.55; cursor: not-allo
 html[data-theme="dark"] body .admin-removed .removed-restore { color: var(--text) !important; background: rgba(255,255,255,0.06); }
 @media print { .admin-removed { display: none !important; } }
 
-/* ---------- Delete forever / Empty list ---------- */
+/* ---------- Delete forever ---------- */
 .removed-forget { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: 10px; border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer; flex: none; }
 .removed-forget svg { width: 15px; height: 15px; }
 html body .admin-removed .removed-forget:hover { color: var(--adm-red); background: var(--adm-red-bg); transform: none; box-shadow: none; }
-.removed-list li.removed-foot { justify-content: flex-end; background: transparent; border: 0; padding: 2px 0 0; }
-html body .admin-removed .removed-empty { padding: 6px 12px; border-radius: 10px; border: 1px solid var(--line); background: transparent; color: var(--adm-red); font-weight: 800; font-size: 12.5px; cursor: pointer; box-shadow: none; transform: none; }
-html body .admin-removed .removed-empty:hover { background: var(--adm-red-bg); }
-html[data-theme="dark"] body .admin-removed .removed-empty { color: #F2A29B !important; }
 html body .admin-removed .removed-forget { background: var(--adm-soft); border-color: var(--line); }
 html[data-theme="dark"] body .admin-removed .removed-forget { background: rgba(255,255,255,0.06); color: var(--text) !important; }
 @media (max-width: 640px) {

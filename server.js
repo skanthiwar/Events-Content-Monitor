@@ -5665,17 +5665,16 @@ app.get("/api/admin/activity/removed", async (req, res) => {
   }
 });
 
-// Delete backups for good ("Delete forever" / "Empty list"). Only the backup
+// Delete one backup for good ("Delete forever"). Only the backup
 // copies go; the audit history and the statistics are not touched.
 app.post("/api/admin/activity/discard", async (req, res) => {
   if (!adminGate(req, res)) return;
-  const all = req.body?.all === true;
   const id = String(req.body?.id || "");
-  if (!all && !BACKUP_ID_PATTERN.test(id)) return res.status(400).json({ error: "Missing entry." });
+  if (!BACKUP_ID_PATTERN.test(id)) return res.status(400).json({ error: "Missing entry." });
   const confirmed = req.body?.confirm === true;
   try {
     const listed = await listRemovalBackups();
-    const targets = all ? listed : listed.filter(b => b.id === id);
+    const targets = listed.filter(b => b.id === id);
     if (!targets.length) return res.status(404).json({ error: "That backup no longer exists. Refresh the page." });
     if (!confirmed) return res.json({ preview: { count: targets.length } });
 
