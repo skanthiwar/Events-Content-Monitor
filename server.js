@@ -5473,8 +5473,11 @@ async function listRemovalBackups() {
       for (const file of files) {
         try {
           const b = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
-          const id = b.removedAt;
-          if (BACKUP_ID_PATTERN.test(id) && fs.existsSync(backupFilePath(id))) out.push(summarizeBackup(id, b));
+          // The id is the file's own time stamp (older backups differ from removedAt by a few ms).
+          const m = file.match(/^removed-(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z\.json$/);
+          if (!m) continue;
+          const id = `${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`;
+          out.push(summarizeBackup(id, { ...b, removedAt: b.removedAt || id }));
         } catch {}
       }
     }
