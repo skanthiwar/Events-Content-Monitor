@@ -740,3 +740,18 @@ html body .adm-modal .adm-btn-danger:hover:not(:disabled) { background: #A82A21;
 html body .adm-modal .adm-btn-danger:disabled { opacity: 0.55; cursor: not-allowed; }
 html[data-theme="dark"] body .adm-modal .adm-btn-ghost { background: rgba(255,255,255,0.06); color: var(--text) !important; }
 @media print { .tl-remove, .adm-modal { display: none !important; } }
+
+/* ---------- Recently removed (undo) ---------- */
+.admin-removed { margin-top: 14px; border: 1px dashed var(--line); border-radius: 16px; background: var(--adm-soft); }
+.admin-removed summary { cursor: pointer; padding: 11px 16px; font-weight: 700; font-size: 13.5px; color: var(--muted); list-style-position: inside; }
+.admin-removed[open] summary { color: var(--text); }
+.removed-list { list-style: none; margin: 0; padding: 4px 12px 12px; display: grid; gap: 8px; }
+.removed-list li { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 12px; background: var(--adm-panel); border: 1px solid var(--line); }
+.removed-what { flex: 1; min-width: 0; font-weight: 700; font-size: 13.5px; }
+.removed-what small { display: block; margin-top: 2px; font-weight: 600; font-size: 12px; color: var(--muted); }
+html body .admin-removed .removed-restore, html body .adm-modal .adm-btn-primary { padding: 7px 14px; border-radius: 11px; font-weight: 800; font-size: 13px; cursor: pointer; box-shadow: none; transform: none; background: var(--adm-soft); color: var(--text); border: 1px solid var(--line); }
+html body .adm-modal .adm-btn-primary { padding: 9px 18px; font-size: 14px; background: #0B6343; color: #fff; border-color: #084D34; }
+html body .adm-modal .adm-btn-primary:hover:not(:disabled) { background: #084D34; }
+html body .adm-modal .adm-btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
+html[data-theme="dark"] body .admin-removed .removed-restore { color: var(--text) !important; background: rgba(255,255,255,0.06); }
+@media print { .admin-removed { display: none !important; } }

@@ -274,6 +274,11 @@ shortcut that starts an audit.
   refused while an audit is running, runs as one transaction (all or nothing),
   and saves a backup first (`data/deleted-backups/` locally, the database table
   `monitor_state` on Vercel; the last 15 are kept).
+- **Undo**: removed entries appear under **Recently removed** below the activity
+  list (the last 15). **Restore** puts the entry back, and an audit returns with
+  its saved report and its old number (newer audits move up by one, "compared to"
+  references are repointed). It shows a preview first, is refused while an audit
+  is running, and each backup can be restored once.
 - Counts come from a separate **activity log** that is never trimmed, so the
   totals keep growing even though Recent Audits keeps only the last 10. When
   the log starts, it copies in the audits already in history. Downloads and
@@ -581,6 +586,8 @@ schedule immediately.
 | `POST /api/admin/login` / `POST /api/admin/logout` / `GET /api/admin/session` | Unlock with the admin password, lock again, admin status. 10 wrong attempts from one address block it for 15 minutes. |
 | `GET /api/admin/stats` | Totals per period, chart data, scheduled runs (due / ran / failed / missed) and recent activity. Returns `403` without the admin unlock. |
 | `POST /api/admin/activity/remove` | Remove one activity entry. Body: `{ "id": 123 }` returns a preview and changes nothing; add `"confirm": true` to remove it (see *Remove an entry*). Admin unlock required; `409` while an audit is running. |
+| `GET /api/admin/activity/removed` | The removed entries that can still be restored (newest first). Admin unlock required. |
+| `POST /api/admin/activity/restore` | Restore a removed entry. Body: `{ "id": "<backup id>" }` returns a preview; add `"confirm": true` to restore. Admin unlock required; `409` while an audit is running. |
 
 When `APP_PASSWORD` is set, every `/api/` route except login, logout, session,
 health and the cron trigger requires a signed-in session.

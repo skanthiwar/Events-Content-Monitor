@@ -5295,7 +5295,7 @@ function describeRemovalPlan(plan) {
 }
 
 async function saveRemovalBackup(tx, payload) {
-  const stamp = new Date().toISOString();
+  const stamp = payload.removedAt;
   if (pgPool) {
     const key = `admin_removed_${stamp}`;
     await tx.run(`INSERT INTO monitor_state (state_key, payload, updated_at) VALUES (?, ${tx.json}, NOW())`, [key, JSON.stringify(payload)]);
@@ -5429,6 +5429,258 @@ app.post("/api/admin/activity/remove", async (req, res) => {
     return res.status(500).json({ error: `Nothing was changed. ${error.message}` });
   } finally {
     if (claim) await releaseManualScan(claim);
+  }
+});
+
+/* ---------- Undo: restore a removed entry from its backup ---------- */
+
+const BACKUP_ID_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const backupFilePath = id => path.join(DATA_DIR, "deleted-backups", `removed-${id.replace(/[:.]/g, "-")}.json`);
+
+function summarizeBackup(id, b) {
+  const entries = (b.activity || []).map(r => ({ event: r.event, at: new Date(r.at).toISOString(), data: parseMaybeJson(r.data) || {} }));
+  return {
+    id,
+    removedAt: b.removedAt || id,
+    entries,
+    auditNumber: b.auditRun ? Number(b.auditRun.id) : null,
+    hasReport: Boolean(b.auditRun)
+  };
+}
+
+async function listRemovalBackups() {
+  const out = [];
+  if (pgPool) {
+    await initSupabaseSchema();
+    const res = await dbQuery(
+      `SELECT state_key, payload->'removedAt' AS removed_at, payload->'activity' AS activity,
+              payload->'auditRun'->'id' AS audit_id
+       FROM monitor_state WHERE state_key LIKE 'admin_removed_%' ORDER BY state_key DESC LIMIT ${DELETE_BACKUPS_KEPT}`
+    );
+    for (const row of res.rows) {
+      const id = row.state_key.replace("admin_removed_", "");
+      if (!BACKUP_ID_PATTERN.test(id)) continue;
+      out.push(summarizeBackup(id, {
+        removedAt: row.removed_at,
+        activity: row.activity,
+        auditRun: row.audit_id == null ? null : { id: row.audit_id }
+      }));
+    }
+  } else {
+    const dir = path.join(DATA_DIR, "deleted-backups");
+    if (fs.existsSync(dir)) {
+      const files = fs.readdirSync(dir).filter(f => /^removed-.*\.json$/.test(f)).sort().reverse().slice(0, DELETE_BACKUPS_KEPT);
+      for (const file of files) {
+        try {
+          const b = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
+          const id = b.removedAt;
+          if (BACKUP_ID_PATTERN.test(id) && fs.existsSync(backupFilePath(id))) out.push(summarizeBackup(id, b));
+        } catch {}
+      }
+    }
+  }
+  return out;
+}
+
+async function readRemovalBackup(tx, id) {
+  if (!BACKUP_ID_PATTERN.test(String(id))) return null;
+  if (pgPool) {
+    const rows = await tx.all(`SELECT payload FROM monitor_state WHERE state_key = ?`, [`admin_removed_${id}`]);
+    return rows.length ? parseMaybeJson(rows[0].payload) : null;
+  }
+  const file = backupFilePath(id);
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
+}
+
+// Where the audit goes back: audit numbers follow time, so it takes the place
+// right after the newest audit that is older than it.
+async function planRestore(tx, b) {
+  const plan = { activity: b.activity || [], run: b.auditRun || null, newId: null, later: 0 };
+  if (!plan.run) return plan;
+  const createdIso = new Date(plan.run.created_at).toISOString();
+  const prev = (await tx.all(`SELECT MAX(id) AS m FROM audit_runs WHERE created_at <= ?`, [createdIso]))[0];
+  const next = (await tx.all(`SELECT MIN(id) AS m FROM audit_runs WHERE created_at > ?`, [createdIso]))[0];
+  const originalId = Number(plan.run.id);
+  const prevMax = prev && prev.m != null ? Number(prev.m) : null;
+  const nextMin = next && next.m != null ? Number(next.m) : null;
+  // Back to its old number when that still fits between its neighbours,
+  // otherwise right after the newest audit that is older than it.
+  if ((prevMax == null || originalId > prevMax) && (nextMin == null || originalId <= nextMin)) plan.newId = originalId;
+  else if (prevMax != null) plan.newId = prevMax + 1;
+  else plan.newId = Math.min(originalId, nextMin);
+  plan.later = Number((await tx.all(`SELECT COUNT(*) AS n FROM audit_runs WHERE id >= ?`, [plan.newId]))[0].n);
+  return plan;
+}
+
+function describeRestore(plan, id) {
+  return {
+    id,
+    entries: plan.activity.length,
+    auditNumber: plan.run ? plan.newId : null,
+    originalNumber: plan.run ? Number(plan.run.id) : null,
+    laterAuditsShift: plan.later
+  };
+}
+
+async function restoreRemoval(id, { dryRun }) {
+  let backupFile = null;
+  const result = await withActivityTransaction(async tx => {
+    const b = await readRemovalBackup(tx, id);
+    if (!b) return null;
+    const plan = await planRestore(tx, b);
+    if (dryRun) return { preview: describeRestore(plan, id) };
+
+    const runId = plan.newId;
+    if (plan.run) {
+      const run = plan.run;
+      const page = run.page_url;
+      // Make room: later audits and everything pointing at them move up by one.
+      const refs = await tx.all(`SELECT id, changes FROM audit_runs`);
+      for (const row of refs) {
+        const changes = parseMaybeJson(row.changes);
+        const ref = changes && changes.comparedTo && changes.comparedTo.runId;
+        if (isJsonRunId(ref) && Number(ref) >= runId) {
+          changes.comparedTo.runId = Number(ref) + 1;
+          await tx.run(`UPDATE audit_runs SET changes = ${tx.json} WHERE id = ?`, [JSON.stringify(changes), row.id]);
+        }
+      }
+      await tx.run(`UPDATE audit_runs SET id = -(id + 1) WHERE id >= ?`, [runId]);
+      await tx.run(`UPDATE audit_runs SET id = -id WHERE id < 0`);
+
+      const asText = v => (v == null ? null : typeof v === "string" ? v : JSON.stringify(v));
+      // The saved "compared to" number may be out of date if other audits were
+      // restored or removed meanwhile: find that audit again by its scan time.
+      const ownChanges = parseMaybeJson(run.changes);
+      if (ownChanges && ownChanges.comparedTo && ownChanges.comparedTo.scannedAt) {
+        const target = await tx.all(`SELECT id FROM audit_runs WHERE page_url = ? AND scanned_at = ? ORDER BY id LIMIT 1`,
+          [page, new Date(ownChanges.comparedTo.scannedAt).toISOString()]);
+        if (target.length) {
+          ownChanges.comparedTo.runId = Number(target[0].id);
+          run.changes = ownChanges;
+        }
+      }
+      await tx.run(
+        `INSERT INTO audit_runs (id, created_at, scanned_at, kind, page_url, total, expired, upcoming, link_issues, changes, results)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${tx.json}, ${tx.json})`,
+        [runId, new Date(run.created_at).toISOString(), run.scanned_at ? new Date(run.scanned_at).toISOString() : null,
+         run.kind, page, run.total, run.expired, run.upcoming, run.link_issues, asText(run.changes), asText(run.results)]
+      );
+
+      // The next audit of the same page compared itself to the one before this
+      // audit; it compares to this audit again.
+      const predecessor = (await tx.all(`SELECT id FROM audit_runs WHERE page_url = ? AND id < ? ORDER BY id DESC LIMIT 1`, [page, runId]))[0];
+      const successor = (await tx.all(`SELECT id, changes FROM audit_runs WHERE page_url = ? AND id > ? ORDER BY id LIMIT 1`, [page, runId]))[0];
+      if (successor) {
+        const changes = parseMaybeJson(successor.changes);
+        const ref = changes && changes.comparedTo && changes.comparedTo.runId;
+        const pointedAtPredecessor = predecessor && isJsonRunId(ref) && Number(ref) === Number(predecessor.id);
+        if (changes && (pointedAtPredecessor || (!predecessor && !isJsonRunId(ref)))) {
+          changes.comparedTo = { runId: runId, scannedAt: run.scanned_at ? new Date(run.scanned_at).toISOString() : null };
+          await tx.run(`UPDATE audit_runs SET changes = ${tx.json} WHERE id = ?`, [JSON.stringify(changes), successor.id]);
+        }
+      }
+      if (pgPool) {
+        await tx.run(`SELECT setval(pg_get_serial_sequence('audit_runs', 'id'), COALESCE((SELECT MAX(id) FROM audit_runs), 0) + 1, false)`);
+      } else {
+        await tx.run(`UPDATE sqlite_sequence SET seq = (SELECT COALESCE(MAX(id), 0) FROM audit_runs) WHERE name = 'audit_runs'`);
+      }
+
+      const rows = await tx.all(`SELECT id, data FROM activity_log WHERE event IN ('audit','download')`);
+      for (const row of rows) {
+        const data = parseMaybeJson(row.data);
+        if (data && isJsonRunId(data.runId) && Number(data.runId) >= runId) {
+          data.runId = Number(data.runId) + 1;
+          await tx.run(`UPDATE activity_log SET data = ${tx.json} WHERE id = ?`, [JSON.stringify(data), row.id]);
+        }
+      }
+    }
+
+    for (const row of plan.activity) {
+      const data = parseMaybeJson(row.data) || {};
+      if (plan.run && isJsonRunId(data.runId) && Number(data.runId) === Number(plan.run.id)) data.runId = runId;
+      await tx.run(`INSERT INTO activity_log (id, at, event, data) VALUES (?, ?, ?, ${tx.json})`,
+        [row.id, new Date(row.at).toISOString(), row.event, JSON.stringify(data)]);
+    }
+    if (pgPool) {
+      await tx.run(`SELECT setval(pg_get_serial_sequence('activity_log', 'id'), COALESCE((SELECT MAX(id) FROM activity_log), 0) + 1, false)`);
+      await tx.run(`DELETE FROM monitor_state WHERE state_key = ?`, [`admin_removed_${id}`]);
+    } else {
+      await tx.run(`UPDATE sqlite_sequence SET seq = (SELECT COALESCE(MAX(id), 0) FROM activity_log) WHERE name = 'activity_log'`);
+      backupFile = backupFilePath(id);
+    }
+    return { restored: describeRestore(plan, id), plan };
+  });
+  if (result && backupFile) { try { fs.unlinkSync(backupFile); } catch {} }
+  return result;
+}
+
+async function shiftLatestScheduledResults(fromId, delta) {
+  const fix = results => {
+    if (!results || !isJsonRunId(results.runId)) return results;
+    if (Number(results.runId) >= fromId) results.runId = Number(results.runId) + delta;
+    return results;
+  };
+  try {
+    if (pgPool) {
+      const saved = await loadMonitorState("latest_scheduled_results");
+      if (saved) await saveMonitorState("latest_scheduled_results", fix(saved));
+    } else if (latestScheduledResults) {
+      latestScheduledResults = fix(latestScheduledResults);
+    }
+  } catch (error) {
+    console.warn("Could not update the saved scheduled results after a restore:", error.message);
+  }
+}
+
+// Runs work while no audit is running and none can start; null if one is running.
+async function whileAuditsQuiet(work) {
+  if (await isScheduledScanRunning() || await isManualScanRunning()) return null;
+  const claim = await claimManualScan();
+  if (!claim) return null;
+  try { return { value: await work() }; } finally { await releaseManualScan(claim); }
+}
+
+function adminGate(req, res) {
+  res.set("Cache-Control", "no-store");
+  if (!ADMIN_ENABLED) { res.status(503).json({ error: "The admin dashboard is turned off." }); return false; }
+  if (!hasAdminSession(req)) { res.status(403).json({ error: "Admin password required.", adminRequired: true }); return false; }
+  if (!isHistoryAvailable()) { res.status(503).json({ error: "No database is connected." }); return false; }
+  return true;
+}
+
+app.get("/api/admin/activity/removed", async (req, res) => {
+  if (!adminGate(req, res)) return;
+  try {
+    return res.json({ removed: await listRemovalBackups() });
+  } catch (error) {
+    console.error("Listing removed entries failed:", error.message);
+    return res.status(500).json({ error: `The removed entries could not be loaded: ${error.message}` });
+  }
+});
+
+app.post("/api/admin/activity/restore", async (req, res) => {
+  if (!adminGate(req, res)) return;
+  const id = String(req.body?.id || "");
+  if (!BACKUP_ID_PATTERN.test(id)) return res.status(400).json({ error: "Missing entry." });
+  const confirmed = req.body?.confirm === true;
+  const busy = { error: "An audit is running right now. Wait for it to finish, then restore the entry." };
+  try {
+    let result;
+    if (!confirmed) {
+      result = await restoreRemoval(id, { dryRun: true });
+    } else {
+      const guarded = await whileAuditsQuiet(() => restoreRemoval(id, { dryRun: false }));
+      if (!guarded) return res.status(409).json(busy);
+      result = guarded.value;
+    }
+    if (!result) return res.status(404).json({ error: "That backup no longer exists. Refresh the page." });
+    if (!confirmed) return res.json(result);
+    if (result.plan.run) await shiftLatestScheduledResults(result.plan.newId, 1);
+    console.log(`Admin restored removed entry ${id}: ${JSON.stringify(result.restored)}`);
+    return res.json({ success: true, restored: result.restored });
+  } catch (error) {
+    console.error("Restoring an entry failed:", error.message);
+    return res.status(500).json({ error: `Nothing was changed. ${error.message}` });
   }
 });
 

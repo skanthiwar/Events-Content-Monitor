@@ -221,6 +221,7 @@
     content.hidden = false;
     lockButton.hidden = false;
     render();
+    loadRemoved();
   }
 
   async function init() {
@@ -731,6 +732,104 @@
 
   /* ---------- Controls ---------- */
 
+  /* ---------- Recently removed (undo) ---------- */
+
+  let removedItems = [];
+
+  async function loadRemoved() {
+    try {
+      const { response, data } = await api("/api/admin/activity/removed");
+      removedItems = response.ok ? (data.removed || []) : [];
+    } catch { removedItems = []; }
+    renderRemoved();
+  }
+
+  function renderRemoved() {
+    const box = $("removedBox");
+    box.hidden = !removedItems.length;
+    if (!removedItems.length) return;
+    $("removedSummary").textContent = `Recently removed (${removedItems.length}) · bring an entry back`;
+    $("removedList").innerHTML = removedItems.map(b => {
+      const first = b.entries[0] || { event: "", at: b.removedAt, data: {} };
+      const a = describeActivity(first);
+      const extra = b.entries.length > 1 ? ` + ${b.entries.length - 1} related entr${b.entries.length - 1 === 1 ? "y" : "ies"}` : "";
+      return `<li><span class="tl-node-mini ${a.tone}">${ICON[a.icon]}</span>
+        <span class="removed-what">${a.title}<small>${esc(fmtDate(first.at))}${esc(extra)} · removed ${esc(ago(b.removedAt))}</small></span>
+        <button type="button" class="adm-btn-ghost removed-restore" data-restore="${esc(b.id)}">Restore</button></li>`;
+    }).join("");
+  }
+
+  $("removedList").addEventListener("click", event => {
+    const button = event.target.closest("[data-restore]");
+    if (button) openRestoreDialog(button.dataset.restore);
+  });
+
+  async function openRestoreDialog(backupId) {
+    closeRemoveDialog();
+    const item = removedItems.find(b => b.id === backupId);
+    if (!item) return;
+    const first = item.entries[0] || { event: "", at: item.removedAt, data: {} };
+    const a = describeActivity(first);
+    const box = document.createElement("div");
+    box.id = "removeDialog";
+    box.className = "adm-modal";
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-modal", "true");
+    box.innerHTML = `<div class="adm-modal-card">
+      <h3>Restore this entry?</h3>
+      <p class="adm-modal-what"><span class="tl-node-mini ${a.tone}">${ICON[a.icon]}</span><span>${a.title}<small>${esc(fmtDate(first.at))}</small></span></p>
+      <div class="adm-modal-body" id="removeBody"><p class="adm-modal-muted">Checking…</p></div>
+      <div class="adm-modal-actions">
+        <button type="button" class="adm-btn-ghost" id="removeCancel">Cancel</button>
+        <button type="button" class="adm-btn-primary" id="removeConfirm" disabled>Restore</button>
+      </div></div>`;
+    document.body.appendChild(box);
+    document.addEventListener("keydown", removeDialogKey);
+    box.addEventListener("click", e => { if (e.target === box) closeRemoveDialog(); });
+    box.querySelector("#removeCancel").addEventListener("click", closeRemoveDialog);
+    box.querySelector("#removeCancel").focus();
+    const body = box.querySelector("#removeBody");
+    const confirm = box.querySelector("#removeConfirm");
+    const post = confirmed => api("/api/admin/activity/restore", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: backupId, confirm: confirmed })
+    });
+    try {
+      const { response, data } = await post(false);
+      if (!response.ok) { body.innerHTML = `<p class="adm-modal-error">${esc(data.error || "Could not check this backup.")}</p>`; return; }
+      const p = data.preview;
+      const lines = ["The entry goes back to the activity list and into the counts and charts."];
+      if (p.auditNumber) {
+        lines.push(`It returns as audit #${esc(p.auditNumber)}${p.auditNumber !== p.originalNumber ? ` (it was #${esc(p.originalNumber)} before it was removed)` : ""}, with its saved report.`);
+        if (p.laterAuditsShift) lines.push(`The ${esc(p.laterAuditsShift)} newer audit${p.laterAuditsShift === 1 ? "" : "s"} move up by one number.`);
+      }
+      body.innerHTML = `<ul>${lines.map(l => `<li>${l}</li>`).join("")}</ul>`;
+      confirm.disabled = false;
+      confirm.focus();
+    } catch (error) {
+      body.innerHTML = `<p class="adm-modal-error">${esc(error.message || "Could not check this backup.")}</p>`;
+      return;
+    }
+    confirm.addEventListener("click", async () => {
+      confirm.disabled = true;
+      confirm.textContent = "Restoring…";
+      try {
+        const { response, data } = await post(true);
+        if (!response.ok) {
+          body.innerHTML = `<p class="adm-modal-error">${esc(data.error || "Nothing was restored.")}</p>`;
+          confirm.hidden = true;
+          return;
+        }
+        closeRemoveDialog();
+        await loadStats();
+      } catch (error) {
+        body.innerHTML = `<p class="adm-modal-error">${esc(error.message || "Nothing was restored.")}</p>`;
+        confirm.hidden = true;
+      }
+    });
+  }
+
   /* ---------- Remove an entry (clean up test entries) ---------- */
 
   function closeRemoveDialog() {
@@ -782,7 +881,7 @@
       if (p.downloadEntries) lines.push(`${esc(p.downloadEntries)} download entr${p.downloadEntries === 1 ? "y" : "ies"} of that audit ${p.downloadEntries === 1 ? "is" : "are"} removed too.`);
       if (p.renumberedAudits) lines.push(`The ${esc(p.renumberedAudits)} later audit${p.renumberedAudits === 1 ? "" : "s"} move down by one number (for example #${esc(p.auditNumber + 1)} becomes #${esc(p.auditNumber)}). Report links in emails already sent keep the old number.`);
       if (p.note) lines.push(esc(p.note));
-      lines.push("A backup of what is removed is kept, so it can be restored by the developer.");
+      lines.push("A backup is kept: you can bring it back from <b>Recently removed</b> under the activity list.");
       body.innerHTML = `<ul>${lines.map(l => `<li>${l}</li>`).join("")}</ul>`;
       confirm.disabled = false;
       confirm.focus();
