@@ -397,6 +397,8 @@ event-audit-tool/
 │   ├── admin-pro.css            # Admin premium look (hero, alerts, timeline, dialogs)
 │   ├── workspace-pro.js / .css  # Audit workspace premium look (live Latest-audit card)
 │   ├── styles.css
+│   ├── header.js / header.css   # Shared header: navigation switcher, icon controls, account menu
+│   ├── ui.css                   # Dashboard UI refresh: cards, headings, buttons, schedule form
 │   ├── app.js                   # Frontend logic (audit, results, exports, schedule UI)
 │   └── robots.txt               # Asks search engines not to index the tool
 ├── .github/workflows/
