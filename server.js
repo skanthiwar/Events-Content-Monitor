@@ -5194,9 +5194,243 @@ async function buildAdminStats() {
       counts: scheduleCounts,
       missed: runs.filter(r => r.status !== "ran").slice(-10).reverse()
     },
-    recent: rows.filter(r => r.event !== "system").slice(-50).reverse().map(r => ({ at: r.at, event: r.event, data: r.data }))
+    recent: rows.filter(r => r.event !== "system").slice(-50).reverse().map(r => ({ id: r.id, at: r.at, event: r.event, data: r.data }))
   };
 }
+
+/* =========================================================
+   REMOVE AN ENTRY FROM THE ADMIN ACTIVITY (clean up test entries)
+   Admin only, always in two steps: a preview that changes nothing, then the
+   removal with confirm:true. Everything removed is first saved as a backup
+   (database table monitor_state on Postgres, data/deleted-backups locally).
+   Removing an audit also removes its saved report and its download entries,
+   renumbers the later audits (#8 becomes #7 ...) and repoints "compared to"
+   references, so the history has no hole. All in one transaction: if any
+   step fails, nothing changes.
+========================================================= */
+
+const DELETE_BACKUPS_KEPT = 15;
+const isJsonRunId = value => value != null && /^\d+$/.test(String(value));
+
+function parseMaybeJson(value) {
+  if (value && typeof value === "object") return value;
+  try { return JSON.parse(value || "null"); } catch { return null; }
+}
+
+// One small interface over Postgres (inside a transaction) and SQLite.
+async function withActivityTransaction(work) {
+  if (pgPool) {
+    await initSupabaseSchema();
+    const client = await pgPool.connect();
+    const toPg = sql => { let n = 0; return sql.replace(/\?/g, () => `$${++n}`); };
+    const tx = {
+      json: "?::jsonb",
+      all: async (sql, params = []) => (await client.query(toPg(sql), params)).rows,
+      run: async (sql, params = []) => (await client.query(toPg(sql), params)).rowCount
+    };
+    try {
+      await client.query("BEGIN");
+      const result = await work(tx);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+  const tx = {
+    json: "?",
+    all: async (sql, params = []) => db.prepare(sql).all(...params),
+    run: async (sql, params = []) => db.prepare(sql).run(...params).changes
+  };
+  db.exec("BEGIN");
+  try {
+    const result = await work(tx);
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    try { db.exec("ROLLBACK"); } catch {}
+    throw error;
+  }
+}
+
+async function planActivityRemoval(tx, entryId) {
+  const rows = await tx.all(`SELECT id, at, event, data FROM activity_log WHERE id = ? AND event <> 'system'`, [entryId]);
+  if (!rows.length) return null;
+  const entry = { id: Number(rows[0].id), at: new Date(rows[0].at).toISOString(), event: rows[0].event, data: parseMaybeJson(rows[0].data) || {} };
+  const plan = { entry, activityIds: [entry.id], runId: null, auditRow: null, downloads: 0, laterAudits: 0 };
+
+  if (entry.event === "audit" && entry.data.status !== "failed" && isJsonRunId(entry.data.runId)) {
+    plan.runId = Number(entry.data.runId);
+    const all = await tx.all(`SELECT id, event, data FROM activity_log WHERE event IN ('audit','download')`);
+    plan.activityIds = all
+      .filter(r => isJsonRunId((parseMaybeJson(r.data) || {}).runId) && Number((parseMaybeJson(r.data) || {}).runId) === plan.runId)
+      .map(r => Number(r.id));
+    plan.downloads = all.filter(r => r.event === "download" && plan.activityIds.includes(Number(r.id))).length;
+    if (!plan.activityIds.includes(entry.id)) plan.activityIds.push(entry.id);
+    const run = await tx.all(`SELECT id, kind, total, page_url FROM audit_runs WHERE id = ?`, [plan.runId]);
+    if (run.length) {
+      plan.auditRow = { id: Number(run[0].id), kind: run[0].kind, total: Number(run[0].total), pageUrl: run[0].page_url };
+      plan.laterAudits = Number((await tx.all(`SELECT COUNT(*) AS n FROM audit_runs WHERE id > ?`, [plan.runId]))[0].n);
+    }
+  }
+  return plan;
+}
+
+function describeRemovalPlan(plan) {
+  const audit = plan.entry.event === "audit";
+  return {
+    entry: { id: plan.entry.id, at: plan.entry.at, event: plan.entry.event, data: plan.entry.data },
+    activityEntries: plan.activityIds.length,
+    downloadEntries: plan.downloads,
+    savedReportRemoved: Boolean(plan.auditRow),
+    auditNumber: plan.runId,
+    renumberedAudits: plan.auditRow ? plan.laterAudits : 0,
+    note: audit && plan.runId && !plan.auditRow
+      ? "This audit is no longer in the audit history (only the newest audits are kept), so only its activity entry is removed and no audit is renumbered."
+      : null
+  };
+}
+
+async function saveRemovalBackup(tx, payload) {
+  const stamp = new Date().toISOString();
+  if (pgPool) {
+    const key = `admin_removed_${stamp}`;
+    await tx.run(`INSERT INTO monitor_state (state_key, payload, updated_at) VALUES (?, ${tx.json}, NOW())`, [key, JSON.stringify(payload)]);
+    await tx.run(
+      `DELETE FROM monitor_state WHERE state_key LIKE 'admin_removed_%' AND state_key NOT IN
+         (SELECT state_key FROM monitor_state WHERE state_key LIKE 'admin_removed_%' ORDER BY state_key DESC LIMIT ${DELETE_BACKUPS_KEPT})`
+    );
+    return key;
+  }
+  const dir = path.join(DATA_DIR, "deleted-backups");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `removed-${stamp.replace(/[:.]/g, "-")}.json`);
+  fs.writeFileSync(file, JSON.stringify(payload));
+  return path.relative(BASE_DIR, file);
+}
+
+async function removeActivityEntry(entryId, { dryRun }) {
+  return withActivityTransaction(async tx => {
+    const plan = await planActivityRemoval(tx, entryId);
+    if (!plan) return null;
+    if (dryRun) return { preview: describeRemovalPlan(plan) };
+
+    const idList = plan.activityIds.map(() => "?").join(",");
+    const activityRows = await tx.all(`SELECT id, at, event, data FROM activity_log WHERE id IN (${idList})`, plan.activityIds);
+    const backup = { removedAt: new Date().toISOString(), activity: activityRows, auditRun: null, renumbered: plan.auditRow ? plan.laterAudits : 0 };
+    if (plan.auditRow) {
+      backup.auditRun = (await tx.all(`SELECT * FROM audit_runs WHERE id = ?`, [plan.runId]))[0] || null;
+    }
+    const backupKey = await saveRemovalBackup(tx, backup);
+
+    await tx.run(`DELETE FROM activity_log WHERE id IN (${idList})`, plan.activityIds);
+
+    if (plan.auditRow) {
+      const X = plan.runId;
+      const page = plan.auditRow.pageUrl;
+      await tx.run(`DELETE FROM audit_runs WHERE id = ?`, [X]);
+
+      // "Compared to #X" no longer exists: point at the audit before it, and
+      // shift every later reference down by one.
+      const prev = (await tx.all(`SELECT id, scanned_at FROM audit_runs WHERE page_url = ? AND id < ? ORDER BY id DESC LIMIT 1`, [page, X]))[0];
+      const withChanges = await tx.all(`SELECT id, changes FROM audit_runs WHERE id > ?`, [X]);
+      for (const row of withChanges) {
+        const changes = parseMaybeJson(row.changes);
+        const ref = changes && changes.comparedTo && changes.comparedTo.runId;
+        if (!isJsonRunId(ref)) continue;
+        if (Number(ref) === X) {
+          changes.comparedTo = prev ? { runId: Number(prev.id), scannedAt: new Date(prev.scanned_at).toISOString() } : null;
+        } else if (Number(ref) > X) {
+          changes.comparedTo.runId = Number(ref) - 1;
+        } else continue;
+        await tx.run(`UPDATE audit_runs SET changes = ${tx.json} WHERE id = ?`, [JSON.stringify(changes), row.id]);
+      }
+
+      // Renumber (two steps so no two rows ever share an id).
+      await tx.run(`UPDATE audit_runs SET id = -(id - 1) WHERE id > ?`, [X]);
+      await tx.run(`UPDATE audit_runs SET id = -id WHERE id < 0`);
+      if (pgPool) {
+        await tx.run(`SELECT setval(pg_get_serial_sequence('audit_runs', 'id'), COALESCE((SELECT MAX(id) FROM audit_runs), 0) + 1, false)`);
+      } else {
+        await tx.run(`UPDATE sqlite_sequence SET seq = (SELECT COALESCE(MAX(id), 0) FROM audit_runs) WHERE name = 'audit_runs'`);
+      }
+
+      // Activity entries of later audits and downloads follow the new numbers.
+      const refs = await tx.all(`SELECT id, data FROM activity_log WHERE event IN ('audit','download')`);
+      for (const row of refs) {
+        const data = parseMaybeJson(row.data);
+        if (data && isJsonRunId(data.runId) && Number(data.runId) > X) {
+          data.runId = Number(data.runId) - 1;
+          await tx.run(`UPDATE activity_log SET data = ${tx.json} WHERE id = ?`, [JSON.stringify(data), row.id]);
+        }
+      }
+    }
+    return { removed: describeRemovalPlan(plan), backup: backupKey, plan };
+  });
+}
+
+// Keeps the saved "latest scheduled results" in step after an audit is removed.
+async function adjustLatestScheduledResults(removedRunId) {
+  const fix = results => {
+    if (!results || !isJsonRunId(results.runId)) return results;
+    const id = Number(results.runId);
+    if (id === removedRunId) return null;
+    if (id > removedRunId) results.runId = id - 1;
+    return results;
+  };
+  try {
+    if (pgPool) {
+      const saved = await loadMonitorState("latest_scheduled_results");
+      if (saved) {
+        const next = fix(saved);
+        if (next === null) await deleteMonitorState("latest_scheduled_results");
+        else await saveMonitorState("latest_scheduled_results", next);
+      }
+    } else if (latestScheduledResults) {
+      latestScheduledResults = fix(latestScheduledResults);
+    }
+  } catch (error) {
+    console.warn("Could not update the saved scheduled results after a removal:", error.message);
+  }
+}
+
+app.post("/api/admin/activity/remove", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (!ADMIN_ENABLED) return res.status(503).json({ error: "The admin dashboard is turned off." });
+  if (!hasAdminSession(req)) return res.status(403).json({ error: "Admin password required.", adminRequired: true });
+  if (!isHistoryAvailable()) return res.status(503).json({ error: "No database is connected." });
+
+  const entryId = Number(req.body?.id);
+  if (!Number.isInteger(entryId) || entryId <= 0) return res.status(400).json({ error: "Missing entry." });
+  const confirmed = req.body?.confirm === true;
+
+  let claim = null;
+  try {
+    if (confirmed) {
+      // No audit may start or finish while audit numbers are being shifted.
+      if (await isScheduledScanRunning() || await isManualScanRunning()) {
+        return res.status(409).json({ error: "An audit is running right now. Wait for it to finish, then remove the entry." });
+      }
+      claim = await claimManualScan();
+      if (!claim) return res.status(409).json({ error: "An audit is running right now. Wait for it to finish, then remove the entry." });
+    }
+    const result = await removeActivityEntry(entryId, { dryRun: !confirmed });
+    if (!result) return res.status(404).json({ error: "That entry no longer exists. Refresh the page." });
+    if (!confirmed) return res.json(result);
+
+    if (result.plan.auditRow) await adjustLatestScheduledResults(result.plan.runId);
+    console.log(`Admin removed activity entry ${entryId}: ${JSON.stringify({ ...result.removed, entry: undefined })}; backup ${result.backup}`);
+    return res.json({ success: true, removed: result.removed, backup: result.backup });
+  } catch (error) {
+    console.error("Removing an activity entry failed:", error.message);
+    return res.status(500).json({ error: `Nothing was changed. ${error.message}` });
+  } finally {
+    if (claim) await releaseManualScan(claim);
+  }
+});
 
 app.get("/api/admin/stats", async (req, res) => {
   res.set("Cache-Control", "no-store");

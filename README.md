@@ -151,7 +151,19 @@ website.
   - **Scheduled Audit In Progress…** while it runs.
   - **Audit Done · Report Sent** or **Scheduled Audit Failed** (with the reason).
   - A warning if the scheduler trigger has stopped calling the app.
-- **Run Event Audit is locked** while a scheduled audit is running.
+- **Run Event Audit is locked** while a scheduled audit is running (the page
+  checks every 3 seconds, every 1.5 seconds while one runs).
+  - If you click just as a scheduled audit starts, your click is **queued**: the
+    page says so, and your audit starts by itself when the scheduled one finishes.
+  - If a manual audit is already running when the schedule is due, new manual
+    audits are refused at once and the scheduled audit **waits** for the running
+    one (up to about 75 seconds), then runs. Its results, report and email are
+    the same as always.
+  - Only **one manual audit runs at a time**: a second one (another tab, a
+    refresh mid-audit) is refused with "An audit is already running".
+  - On Vercel, a scheduled run whose status was never closed (for example killed
+    by the 5-minute limit) is treated as failed after 6 minutes, which unlocks
+    manual audits again.
 - Each scheduled time runs **only once**, even if the trigger fires more than
   once, and even if a local server connected to the live database
   (`USE_LIVE_DB=true`) is running at the same time: whichever starts first
@@ -237,6 +249,11 @@ shortcut that starts an audit.
   audits done (manual / scheduled), failed audits, emails sent, report
   downloads (by format), average audit time and scheduled runs
   ("ran of due", with missed and failed).
+- **At a glance**: a hero with the latest audit and the next scheduled run, an
+  **alerts strip** (red: last audit failed, 20% or more drop in events, email
+  failed; amber: expired events, broken links, missed runs, no audit for 7+
+  days; blue: no schedule; green: all healthy) and **trend arrows** on the tiles
+  comparing the current period with the previous one.
 - **Audits over time** by days, weeks, months or years (manual and scheduled
   stacked), and a **Report downloads** chart. Hover a bar for details, or use
   **Show as table**.
@@ -244,8 +261,19 @@ shortcut that starts an audit.
   failed or were missed, and the dates of missed or failed runs. A run counts
   as missed when its time passed (more than 15 minutes ago) with no audit.
 - **Website status over time**: events, expired, new cards, ending soon and
-  broken links from the last audit in each period.
-- **Recent activity**: the latest 50 audits, downloads and schedule changes.
+  broken links from the last audit in each period, plus **trend charts** of the
+  last 20 audits.
+- **Recent activity**: a timeline of the latest 50 audits, downloads and schedule
+  changes. Scrolling carries on to the page at the top and bottom of the list.
+- **Remove an entry** (trash icon on each entry, for cleaning up test entries):
+  a dialog first shows what will go, and nothing changes until you press
+  **Remove**. Removing an audit also deletes its saved report and its download
+  entries, moves the later audits down one number (#8 becomes #7), and repoints
+  "compared to" references; links in emails already sent keep the old number. An
+  old audit that is no longer in the history only loses its activity entry. It is
+  refused while an audit is running, runs as one transaction (all or nothing),
+  and saves a backup first (`data/deleted-backups/` locally, the database table
+  `monitor_state` on Vercel; the last 15 are kept).
 - Counts come from a separate **activity log** that is never trimmed, so the
   totals keep growing even though Recent Audits keeps only the last 10. When
   the log starts, it copies in the audits already in history. Downloads and
@@ -365,7 +393,9 @@ event-audit-tool/
 │   ├── festive.js / festive.css # Christmas / New Year look (ends after 6 Jan 2027)
 │   ├── theme.js / dark.css      # Dark mode (header button, device setting, saved choice)
 │   ├── print.css                # Print summary layout + shortcuts window
-│   ├── admin.js / admin.css     # Admin dashboard (unlock, tiles, charts, activity)
+│   ├── admin.js / admin.css     # Admin dashboard (unlock, tiles, charts, activity, remove)
+│   ├── admin-pro.css            # Admin premium look (hero, alerts, timeline, dialogs)
+│   ├── workspace-pro.js / .css  # Audit workspace premium look (live Latest-audit card)
 │   ├── styles.css
 │   ├── app.js                   # Frontend logic (audit, results, exports, schedule UI)
 │   └── robots.txt               # Asks search engines not to index the tool
@@ -532,11 +562,11 @@ schedule immediately.
 
 | Method & path | Description |
 |---|---|
-| `POST /api/scan` | Run a manual audit. Body: `{ "url": "https://…" }`. Returns `409` while a scheduled audit is running. |
+| `POST /api/scan` | Run a manual audit. Body: `{ "url": "https://…" }`. Returns `409` while a scheduled audit is running and `429` (with `Retry-After: 30`) while another manual audit is running. |
 | `GET /api/schedule` | Saved schedule, `enabled`, `running` and `nextRunAt`. |
 | `POST /api/schedule` | Save or replace the schedule (`url`, `emails`, `frequency`, `dayOfWeek`, `dayOfMonth`, `time`, `timezone`, `format`). |
 | `DELETE /api/schedule` | Disable the schedule. |
-| `GET /api/schedule/latest` | Latest scheduled run (`running` / `completed` / `failed`) and the last trigger check. Polled by the UI every 5 s. |
+| `GET /api/schedule/latest` | Latest scheduled run (`running` / `completed` / `failed`) and the last trigger check. Polled by the UI every 3 s (1.5 s while a scheduled audit runs). |
 | `GET /api/cron/scheduled-scan` | Trigger endpoint. Requires `Authorization: Bearer <CRON_SECRET>`. Runs the schedule if it is due and answers `202` immediately. `?wait=1` waits for the result; `?force=1` runs now even if not due. |
 | `GET /api/screenshots/:eventId` | PNG screenshot of an expired event card. |
 | `GET /api/history` | Latest audits (summary, newest first). |
@@ -548,6 +578,7 @@ schedule immediately.
 | `GET /admin` | Admin dashboard page (redirects to sign-in when signed out). |
 | `POST /api/admin/login` / `POST /api/admin/logout` / `GET /api/admin/session` | Unlock with the admin password, lock again, admin status. 10 wrong attempts from one address block it for 15 minutes. |
 | `GET /api/admin/stats` | Totals per period, chart data, scheduled runs (due / ran / failed / missed) and recent activity. Returns `403` without the admin unlock. |
+| `POST /api/admin/activity/remove` | Remove one activity entry. Body: `{ "id": 123 }` returns a preview and changes nothing; add `"confirm": true` to remove it (see *Remove an entry*). Admin unlock required; `409` while an audit is running. |
 
 When `APP_PASSWORD` is set, every `/api/` route except login, logout, session,
 health and the cron trigger requires a signed-in session.

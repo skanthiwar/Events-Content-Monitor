@@ -697,3 +697,46 @@ html[data-theme="dark"] .tile-delta.is-good { color: #7FD6A8; }
   .admin-timeline { max-height: none !important; overflow: visible !important; }
   .tl-day { position: static; }
 }
+
+/* ---------- Remove an entry ---------- */
+.tl-remove {
+  display: inline-grid; place-items: center;
+  width: 28px; height: 28px; padding: 0; margin: 0 -4px 0 0;
+  border-radius: 9px; border: 1px solid transparent; background: transparent;
+  color: var(--muted); cursor: pointer; opacity: 0;
+  transition: opacity 140ms ease, color 140ms ease, background 140ms ease;
+}
+.tl-remove svg { width: 15px; height: 15px; }
+.tl-item:hover .tl-remove, .tl-remove:focus-visible { opacity: 1; }
+html body .admin-page .tl-remove:hover { color: var(--adm-red); background: var(--adm-red-bg); transform: none; box-shadow: none; }
+@media (hover: none) { .tl-remove { opacity: 0.75; } }
+
+.adm-modal {
+  position: fixed; inset: 0; z-index: 1000;
+  display: grid; place-items: center; padding: 18px;
+  background: rgba(10, 20, 16, 0.5); backdrop-filter: blur(3px);
+}
+.adm-modal-card {
+  width: min(460px, 100%); max-height: 90vh; overflow: auto;
+  padding: 22px 22px 18px; border-radius: 20px;
+  background: var(--adm-panel); color: var(--text);
+  border: 1px solid var(--line); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.3);
+}
+.adm-modal-card h3 { margin: 0 0 12px; font-size: 19px; }
+.adm-modal-what { display: flex; gap: 10px; align-items: center; margin: 0 0 12px; padding: 10px 12px; border-radius: 14px; background: var(--adm-soft); border: 1px solid var(--line); font-weight: 700; font-size: 14px; }
+.adm-modal-what small { display: block; margin-top: 2px; font-weight: 600; font-size: 12px; color: var(--muted); }
+.tl-node-mini { display: inline-grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: 10px; color: var(--adm-blue); background: var(--adm-soft); }
+.tl-node-mini svg { width: 15px; height: 15px; }
+.adm-modal-body ul { margin: 0; padding-left: 18px; display: grid; gap: 7px; font-size: 13.5px; line-height: 1.45; }
+.adm-modal-muted { margin: 0; color: var(--muted); font-size: 13.5px; }
+.adm-modal-error { margin: 0; color: var(--adm-red); font-weight: 700; font-size: 13.5px; }
+.adm-modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+html body .adm-modal .adm-btn-ghost, html body .adm-modal .adm-btn-danger {
+  padding: 9px 18px; border-radius: 12px; font-weight: 800; font-size: 14px; cursor: pointer; box-shadow: none; transform: none;
+}
+html body .adm-modal .adm-btn-ghost { background: var(--adm-soft); color: var(--text); border: 1px solid var(--line); }
+html body .adm-modal .adm-btn-danger { background: #C2362C; color: #fff; border: 1px solid #A82A21; }
+html body .adm-modal .adm-btn-danger:hover:not(:disabled) { background: #A82A21; }
+html body .adm-modal .adm-btn-danger:disabled { opacity: 0.55; cursor: not-allowed; }
+html[data-theme="dark"] body .adm-modal .adm-btn-ghost { background: rgba(255,255,255,0.06); color: var(--text) !important; }
+@media print { .tl-remove, .adm-modal { display: none !important; } }

@@ -43,6 +43,7 @@
 
   const svgIcon = paths => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
   const ICON = {
+    trash: svgIcon('<path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/>'),
     audit: svgIcon('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>'),
     alert: svgIcon('<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/>'),
     mail: svgIcon('<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/>'),
@@ -720,7 +721,7 @@
       html += `<li class="tl-item ${a.tone} act-${esc(item.event)}">
         <span class="tl-node" aria-hidden="true">${ICON[a.icon]}</span>
         <div class="tl-card">
-          <div class="tl-row"><b>${a.title}</b>${a.tag ? `<span class="tl-tag">${esc(a.tag)}</span>` : ""}<time title="${esc(fmtDate(item.at))}">${esc(fmtClock(item.at))}</time></div>
+          <div class="tl-row"><b>${a.title}</b>${a.tag ? `<span class="tl-tag">${esc(a.tag)}</span>` : ""}<time title="${esc(fmtDate(item.at))}">${esc(fmtClock(item.at))}</time>${item.id ? `<button type="button" class="tl-remove" data-remove="${esc(item.id)}" title="Remove this entry" aria-label="Remove this entry">${ICON.trash}</button>` : ""}</div>
           ${chips ? `<div class="tl-chips">${chips}</div>` : ""}
           ${a.note ? `<p class="tl-note">${a.note}</p>` : ""}
         </div></li>`;
@@ -729,6 +730,90 @@
   }
 
   /* ---------- Controls ---------- */
+
+  /* ---------- Remove an entry (clean up test entries) ---------- */
+
+  function closeRemoveDialog() {
+    const open = document.getElementById("removeDialog");
+    if (open) open.remove();
+    document.removeEventListener("keydown", removeDialogKey);
+  }
+  function removeDialogKey(event) { if (event.key === "Escape") closeRemoveDialog(); }
+
+  async function openRemoveDialog(entryId, trigger) {
+    closeRemoveDialog();
+    const item = (stats.recent || []).find(i => String(i.id) === String(entryId));
+    if (!item) return;
+    const a = describeActivity(item);
+    const box = document.createElement("div");
+    box.id = "removeDialog";
+    box.className = "adm-modal";
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-modal", "true");
+    box.innerHTML = `<div class="adm-modal-card">
+      <h3>Remove this entry?</h3>
+      <p class="adm-modal-what"><span class="tl-node-mini ${a.tone}">${ICON[a.icon]}</span><span>${a.title}<small>${esc(fmtDate(item.at))}</small></span></p>
+      <div class="adm-modal-body" id="removeBody"><p class="adm-modal-muted">Checking what this will remove…</p></div>
+      <div class="adm-modal-actions">
+        <button type="button" class="adm-btn-ghost" id="removeCancel">Cancel</button>
+        <button type="button" class="adm-btn-danger" id="removeConfirm" disabled>Remove</button>
+      </div></div>`;
+    document.body.appendChild(box);
+    document.addEventListener("keydown", removeDialogKey);
+    box.addEventListener("click", e => { if (e.target === box) closeRemoveDialog(); });
+    box.querySelector("#removeCancel").addEventListener("click", closeRemoveDialog);
+    const body = box.querySelector("#removeBody");
+    const confirm = box.querySelector("#removeConfirm");
+    box.querySelector("#removeCancel").focus();
+
+    const post = confirmed => api("/api/admin/activity/remove", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: Number(entryId), confirm: confirmed })
+    });
+
+    try {
+      const { response, data } = await post(false);
+      if (!response.ok) { body.innerHTML = `<p class="adm-modal-error">${esc(data.error || "Could not check this entry.")}</p>`; return; }
+      const p = data.preview;
+      const lines = [];
+      lines.push(p.event === "audit" ? "This entry is removed from the activity list and from every count and chart." : "This entry is removed from the activity list and from the counts.");
+      if (p.savedReportRemoved) lines.push(`Audit #${esc(p.auditNumber)} and its saved report are deleted from the audit history.`);
+      if (p.downloadEntries) lines.push(`${esc(p.downloadEntries)} download entr${p.downloadEntries === 1 ? "y" : "ies"} of that audit ${p.downloadEntries === 1 ? "is" : "are"} removed too.`);
+      if (p.renumberedAudits) lines.push(`The ${esc(p.renumberedAudits)} later audit${p.renumberedAudits === 1 ? "" : "s"} move down by one number (for example #${esc(p.auditNumber + 1)} becomes #${esc(p.auditNumber)}). Report links in emails already sent keep the old number.`);
+      if (p.note) lines.push(esc(p.note));
+      lines.push("A backup of what is removed is kept, so it can be restored by the developer.");
+      body.innerHTML = `<ul>${lines.map(l => `<li>${l}</li>`).join("")}</ul>`;
+      confirm.disabled = false;
+      confirm.focus();
+    } catch (error) {
+      body.innerHTML = `<p class="adm-modal-error">${esc(error.message || "Could not check this entry.")}</p>`;
+      return;
+    }
+
+    confirm.addEventListener("click", async () => {
+      confirm.disabled = true;
+      confirm.textContent = "Removing…";
+      try {
+        const { response, data } = await post(true);
+        if (!response.ok) {
+          body.innerHTML = `<p class="adm-modal-error">${esc(data.error || "Nothing was removed.")}</p>`;
+          confirm.hidden = true;
+          return;
+        }
+        closeRemoveDialog();
+        await loadStats();
+      } catch (error) {
+        body.innerHTML = `<p class="adm-modal-error">${esc(error.message || "Nothing was removed.")}</p>`;
+        confirm.hidden = true;
+      }
+    });
+  }
+
+  $("recentList").addEventListener("click", event => {
+    const button = event.target.closest("[data-remove]");
+    if (button && stats) openRemoveDialog(button.dataset.remove, button);
+  });
 
   $("activityPills").addEventListener("click", event => {
     const button = event.target.closest("[data-filter]");
