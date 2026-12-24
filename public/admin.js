@@ -667,6 +667,7 @@
       if (d.linkIssues) chips.push(chip(`${d.linkIssues} broken link${d.linkIssues === 1 ? "" : "s"}`, "c-red"));
       if (d.emailStatus === "sent") chips.push(chip(`Email sent to ${d.emailsSent}`, "c-blue", "mail"));
       if (d.emailStatus === "failed") chips.push(chip("Email failed", "c-red", "mail"));
+      if (d.emailStatus === "sent" && Array.isArray(d.emailNotDelivered) && d.emailNotDelivered.length) chips.push(chip(`${d.emailNotDelivered.length} not delivered`, "c-red", "mail"));
       if (d.durationMs) chips.push(chip(fmtDuration(Math.round(d.durationMs / 1000)), "", "clock"));
       return {
         icon: d.kind === "scheduled" ? "clock" : "play",

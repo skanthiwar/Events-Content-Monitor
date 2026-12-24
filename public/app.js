@@ -3302,8 +3302,8 @@ function renderModernEmailStatusCard(latest) {
     card.innerHTML = `
       <div class="modern-email-toast-icon" aria-hidden="true">!</div>
       <div class="modern-email-toast-content">
-        <div class="modern-email-toast-title">Scheduled Audit Failed</div>
-        <div class="modern-email-toast-meta">${escapeHtml(latest.error || "Could not complete audit or send email.")}</div>
+        <div class="modern-email-toast-title">${latest.summary ? "Audit Done · Report Email Not Sent" : "Scheduled Audit Failed"}</div>
+        <div class="modern-email-toast-meta">${escapeHtml(latest.error || "Could not complete audit or send email.")}${latest.summary ? " The audit finished and its report was saved: use View Report." : ""}</div>
       </div>
     `;
     addViewReportButton(card, latest);

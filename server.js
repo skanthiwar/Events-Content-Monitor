@@ -2111,8 +2111,57 @@ function getEmailTransporter() {
     auth: {
       user: process.env.SMTP_USER,
       pass: process.env.SMTP_PASS
-    }
+    },
+    // A stuck mail server must not hold a scheduled run for minutes.
+    connectionTimeout: 20000,
+    greetingTimeout: 20000,
+    socketTimeout: 60000
   });
+}
+
+/**
+ * Sends one email, trying again if the mail server drops the connection or
+ * answers with an error. Every attempt uses the SAME Message-ID, so if an
+ * earlier attempt was in fact delivered (the connection can drop after the
+ * server accepted the message but before the app saw the answer), mail
+ * systems such as Gmail recognise it and do not show a second copy.
+ * Returns { ok, attempts, error } and never throws.
+ */
+const MAIL_ATTEMPTS = 3;
+const MAIL_RETRY_DELAYS_MS = [3000, 8000];
+
+function describeMailError(err) {
+  const parts = [];
+  if (err && err.code) parts.push(err.code);
+  if (err && err.command) parts.push(`during ${err.command}`);
+  if (err && err.responseCode) parts.push(`reply ${err.responseCode}`);
+  const text = String((err && err.message) || "unknown error").replace(/\s+/g, " ").slice(0, 200);
+  return parts.length ? `${text} (${parts.join(", ")})` : text;
+}
+
+async function sendMailWithRetry(transporter, mail, label, deadlineMs) {
+  const from = String(mail.from || process.env.SMTP_USER || "monitor@localhost");
+  const domain = (from.match(/@([^>\s]+)/) || [])[1] || "localhost";
+  const messageId = `<${crypto.randomUUID()}@${domain}>`;
+  let lastError = null;
+
+  for (let attempt = 1; attempt <= MAIL_ATTEMPTS; attempt += 1) {
+    try {
+      await transporter.sendMail({ ...mail, messageId });
+      if (attempt > 1) console.log(`Email to ${label} went through on attempt ${attempt}.`);
+      return { ok: true, attempts: attempt, error: null };
+    } catch (err) {
+      lastError = describeMailError(err);
+      console.error(`Email to ${label} failed (attempt ${attempt} of ${MAIL_ATTEMPTS}): ${lastError}`);
+      // A permanent "no" from the mail server (5xx) will not change on retry.
+      if (err && err.responseCode >= 500 && err.responseCode < 600) break;
+      const wait = MAIL_RETRY_DELAYS_MS[attempt - 1];
+      if (attempt === MAIL_ATTEMPTS || wait == null) break;
+      if (deadlineMs && Date.now() + wait > deadlineMs) break;
+      await new Promise(resolve => setTimeout(resolve, wait));
+    }
+  }
+  return { ok: false, attempts: MAIL_ATTEMPTS, error: lastError };
 }
 
 /* =========================================================
@@ -3050,8 +3099,13 @@ function buildPageWarningEmailParts(changes) {
   };
 }
 
+// Recipients the last scheduled report could not reach even after retries,
+// for the activity log (read afterwards; it never changes what is sent).
+let lastReportEmailNotDelivered = [];
+
 async function emailScheduledReport(settings, results) {
   const transporter = getEmailTransporter();
+  lastReportEmailNotDelivered = [];
 
   const savedRecipients = Array.isArray(settings.emails) && settings.emails.length
     ? settings.emails
@@ -3381,29 +3435,36 @@ async function emailScheduledReport(settings, results) {
   `;
 
   const sentRecipients = [];
+  const notDelivered = [];
+  const deadlineMs = Date.now() + 150000; // keep well inside the 300 s function limit
 
   for (const recipient of recipients) {
-    try {
-      await transporter.sendMail({
-        from: process.env.EMAIL_FROM || process.env.SMTP_USER,
-        to: recipient,
-        subject,
-        text: textBody,
-        html: htmlBody,
-        attachments: [{
-          filename: fileName,
-          content: attachment
-        }]
-      });
+    const result = await sendMailWithRetry(transporter, {
+      from: process.env.EMAIL_FROM || process.env.SMTP_USER,
+      to: recipient,
+      subject,
+      text: textBody,
+      html: htmlBody,
+      attachments: [{
+        filename: fileName,
+        content: attachment
+      }]
+    }, recipient, deadlineMs);
+
+    if (result.ok) {
       sentRecipients.push(recipient);
       console.log(`Email report sent successfully to ${recipient}`);
-    } catch (err) {
-      console.error(`Failed to send email to ${recipient}:`, err.message);
+    } else {
+      notDelivered.push({ to: recipient, error: result.error });
+      console.error(`Failed to send email to ${recipient} after ${result.attempts} attempts: ${result.error}`);
     }
   }
 
+  lastReportEmailNotDelivered = notDelivered;
+
   if (sentRecipients.length === 0) {
-    throw new Error("Failed to send email report to all configured recipients.");
+    const reasons = notDelivered.map(n => `${n.to}: ${n.error}`).join("; ");
+    throw new Error(`Failed to send email report to all configured recipients. Mail server said: ${reasons}`.slice(0, 600));
   }
 
   return sentRecipients;
@@ -3503,18 +3564,18 @@ async function emailScheduledFailure(settings, errorMessage, startedAtIso) {
 
   const sentRecipients = [];
   for (const recipient of recipients) {
-    try {
-      await transporter.sendMail({
-        from: process.env.EMAIL_FROM || process.env.SMTP_USER,
-        to: recipient,
-        subject,
-        text: textBody,
-        html: htmlBody
-      });
+    const result = await sendMailWithRetry(transporter, {
+      from: process.env.EMAIL_FROM || process.env.SMTP_USER,
+      to: recipient,
+      subject,
+      text: textBody,
+      html: htmlBody
+    }, recipient, Date.now() + 90000);
+    if (result.ok) {
       sentRecipients.push(recipient);
       console.log(`Audit-not-completed email sent to ${recipient}`);
-    } catch (err) {
-      console.error(`Failed to send audit-not-completed email to ${recipient}:`, err.message);
+    } else {
+      console.error(`Failed to send audit-not-completed email to ${recipient}: ${result.error}`);
     }
   }
   return sentRecipients;
@@ -4067,6 +4128,7 @@ async function runScheduledScan(schedule = savedSchedule, meta = {}) {
   let resultsAvailable = false;
   let scanSummary = null;
 
+  lastReportEmailNotDelivered = [];
   let scanFinished = false;
   // New manual audits are already refused (running state saved above); let one
   // that is mid-way finish first. The timing below starts after this wait.
@@ -4128,7 +4190,8 @@ async function runScheduledScan(schedule = savedSchedule, meta = {}) {
       scheduledFor: meta.occurrence || null,
       trigger: meta.trigger || "cron",
       emailStatus: "sent",
-      emailsSent: recipients.length
+      emailsSent: recipients.length,
+      ...(lastReportEmailNotDelivered.length ? { emailNotDelivered: lastReportEmailNotDelivered } : {})
     });
   } catch (error) {
     // The page could not be read: tell the recipients instead of sending a
