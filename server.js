@@ -127,7 +127,7 @@ const SESSION_KEY = crypto
   .createHash("sha256")
   .update(`ecm-session|${APP_PASSWORD}|${process.env.SESSION_SECRET || process.env.CRON_SECRET || ""}`)
   .digest();
-const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_WINDOW_MS = 5 * 60 * 1000;
 const LOGIN_MAX_ATTEMPTS = 10;
 const loginAttempts = new Map();
 
@@ -311,7 +311,7 @@ app.post("/api/login", async (req, res) => {
 
   if (attempts.count >= LOGIN_MAX_ATTEMPTS) {
     return res.status(429).json({
-      error: "Too many sign-in attempts. Please wait 15 minutes and try again."
+      error: "Too many sign-in attempts. Please wait 5 minutes and try again."
     });
   }
 
@@ -5197,7 +5197,7 @@ app.post("/api/admin/login", async (req, res) => {
   const now = Date.now();
   const attempts = await throttleLoad(key);
   if (attempts.count >= LOGIN_MAX_ATTEMPTS) {
-    return res.status(429).json({ error: "Too many attempts. Please wait 15 minutes and try again." });
+    return res.status(429).json({ error: "Too many attempts. Please wait 5 minutes and try again." });
   }
 
   const given = crypto.createHash("sha256").update(String(req.body?.password || "")).digest();

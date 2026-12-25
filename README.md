@@ -292,7 +292,7 @@ shortcut that starts an audit.
 ### Sign-in and recipients
 - With `APP_PASSWORD` set, the app asks for the team password. Sessions last
   7 days; **Sign out** is in the header. After 10 wrong attempts from one address,
-  sign-in is blocked for 15 minutes.
+  sign-in is blocked for 5 minutes.
 - With `ALLOWED_EMAIL_DOMAINS` set, reports can only be sent to those domains.
 
 ### Festive theme (this season only)
@@ -324,7 +324,7 @@ shortcut that starts an audit.
 
 - **Browser protections:** every page and API reply carries headers that block framing, content sniffing and referrer leaks, force HTTPS, and limit scripts, styles and images to the tool's own (set in `server.js` and `vercel.json`).
 - **Cross-site request check:** a browser request that changes something is refused (403) if it comes from another website. The scheduler and scripts send no origin and are unaffected.
-- **Login attempt limit:** 10 wrong passwords or codes in 15 minutes locks that address out for the rest of the window, for both the team and admin logins. On Vercel the count is saved in the database, so a new server instance does not reset it. Wrong attempts are written to the server log.
+- **Login attempt limit:** 10 wrong passwords or codes in 5 minutes locks that address out for the rest of the window, for both the team and admin logins. On Vercel the count is saved in the database, so a new server instance does not reset it. Wrong attempts are written to the server log.
 - **Two-step sign-in (optional):** set `APP_TOTP_SECRET` and/or `ADMIN_TOTP_SECRET`. Run `node scripts/totp-secret.js`, add the key to the settings (`.env` and Vercel), then add it to an authenticator app ("Enter a setup key"). A code works once and a code from the neighbouring 30-second step is accepted for clock drift. Keep the key private.
 
 ## How it works
@@ -596,7 +596,7 @@ schedule immediately.
 | `POST /api/login` / `POST /api/logout` / `GET /api/session` | Sign in, sign out, sign-in status. |
 | `GET /api/health` | Configuration and database status (never returns secret values). |
 | `GET /admin` | Admin dashboard page (redirects to sign-in when signed out). |
-| `POST /api/admin/login` / `POST /api/admin/logout` / `GET /api/admin/session` | Unlock with the admin password, lock again, admin status. 10 wrong attempts from one address block it for 15 minutes. |
+| `POST /api/admin/login` / `POST /api/admin/logout` / `GET /api/admin/session` | Unlock with the admin password, lock again, admin status. 10 wrong attempts from one address block it for 5 minutes. |
 | `GET /api/admin/stats` | Totals per period, chart data, scheduled runs (due / ran / failed / missed) and recent activity. Returns `403` without the admin unlock. |
 | `POST /api/admin/activity/remove` | Remove one activity entry. Body: `{ "id": 123 }` returns a preview and changes nothing; add `"confirm": true` to remove it (see *Remove an entry*). Admin unlock required; `409` while an audit is running. |
 | `GET /api/admin/activity/removed` | The removed entries that can still be restored (newest first). Admin unlock required. |
