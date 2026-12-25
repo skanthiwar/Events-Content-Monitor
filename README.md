@@ -174,11 +174,23 @@ website.
   retry), the recipients get a short **"Scheduled Audit Not Completed"** email
   with the reason and the next audit time, instead of a report with empty (0)
   numbers. Nothing is attached and nothing is saved.
+- **Sending the report email is retried.** If the mail server fails or drops the
+  connection, the send is tried up to 3 times (waiting 3 s, then 8 s). Every try
+  carries the same message ID, so the inbox shows **one** copy even when an earlier
+  try was actually delivered. A reply that clearly refuses the mail (for example a
+  wrong password or a refused address) is not retried. Mail connections time out
+  after 20 s (connect) and 60 s (idle), so a stuck mail server cannot hold the
+  audit for long.
+- If the report **cannot be emailed** to anyone, the audit itself is still saved
+  and the status card says **"Audit Done · Report Email Not Sent"** with the mail
+  server's own reason (for example "Username and Password not accepted").
+  If only some recipients fail, the others still get the report and the admin
+  Recent activity shows an "N not delivered" chip.
 - Refreshing the page resets the schedule form to its defaults and clears the
   recipients; the active schedule stays visible in the status line.
 
 ### Audit history and new cards
-- Every manual and scheduled audit is saved (latest 10, in Supabase; SQLite locally). Recent Audits shows the 2 newest; **View more** shows the rest.
+- Every manual and scheduled audit is saved (latest 10, in Supabase; SQLite locally). Recent Audits shows the 2 newest; **View more** shows the rest. Only the latest 10 are kept: once an older audit is pushed out it cannot be restored (the admin **Recently removed** list only restores audits you removed yourself), so avoid running many test audits on the live site.
 - **Recent Audits** lists them with totals and the number of **new cards**;
   **View** opens any past report in the dashboard. The **Latest audit** card
   shows the most recent one at a glance, including the new cards and where they
@@ -369,8 +381,10 @@ request, so an in-process timer cannot work there. A Supabase `pg_cron` job call
    `waitUntil` from `@vercel/functions` (up to the 300 s function limit),
 5. records the result and emails the report.
 
-Locally, `node-cron` runs the schedule inside the server process. It claims the
-scheduled time the same way before running, so with `USE_LIVE_DB=true` a local
+Locally, `node-cron` runs the schedule inside the server process. It tolerates
+a timer that is up to a minute late (`missedExecutionTolerance`), because a busy
+audit can freeze the server for a moment and `node-cron` would otherwise skip
+the run. It claims the scheduled time the same way before running, so with `USE_LIVE_DB=true` a local
 server and Vercel can never both run (and email) the same scheduled time.
 
 ---
@@ -381,7 +395,7 @@ server and Vercel can never both run (and email) the same scheduled time.
 |---|---|
 | Frontend | HTML, CSS, vanilla JavaScript (no build step) |
 | Backend | Node.js 24, Express 4 |
-| Page scanning | Playwright 1.65 (local); playwright-core 1.66 + @sparticuz/chromium 158 (Vercel) |
+| Page scanning | Playwright 1.66 (local); playwright-core 1.66 + @sparticuz/chromium 158 (Vercel) |
 | Dates | chrono-node, Luxon |
 | Database | Supabase Postgres via `pg` (transaction pooler, port 6543); better-sqlite3 locally for screenshots |
 | Serverless helpers | @vercel/functions (`waitUntil`, `attachDatabasePool`) |
@@ -476,7 +490,7 @@ Set these in `.env` locally and in **Vercel → Settings → Environment Variabl
 | `SMTP_PORT` | Yes | Usually `587` (or `465` with `SMTP_SECURE=true`) |
 | `SMTP_SECURE` | Yes | `true` for port 465, otherwise `false` |
 | `SMTP_USER` | Yes | SMTP username |
-| `SMTP_PASS` | Yes | SMTP password |
+| `SMTP_PASS` | Yes | SMTP password. For Gmail / Google Workspace use an **App Password** (16 letters, spaces optional) created in the **same account** as `SMTP_USER`. Deleting that app password stops all report emails, so create the new one first, update `.env` **and** Vercel, redeploy, then delete the old one. |
 | `EMAIL_FROM` | Yes | Sender address shown on report emails |
 | `SCHEDULE_TIMEZONE` | No | Default schedule timezone (default `Asia/Kolkata`) |
 | `DEFAULT_EVENT_TZ` | No | Timezone for event dates without a zone (default `America/Chicago`) |
@@ -616,6 +630,9 @@ health and the cron trigger requires a signed-in session.
 | `password authentication failed` | Wrong database password in the connection string. Reset it in Supabase → Project Settings → Database. |
 | "Scheduled audits are not being triggered" warning | The pg_cron job is missing or failing. Check `cron.job` and `net._http_response`. A `401` response means the Vault secret does not match `CRON_SECRET`. |
 | Schedule saved but nothing happens | A schedule saved after its time today runs at the **next** occurrence. The "Next audit" line shows when. |
+| Email fails with "Username and Password not accepted" (535) | The `SMTP_PASS` is wrong, was deleted, or belongs to a different Google account than `SMTP_USER`. Create an App Password in the `SMTP_USER` account, update `.env` **and** the Vercel variable, redeploy. A Workspace admin policy can also block app passwords. |
+| Local audit says "Executable doesn't exist at …ms-playwright…" | `npm install` updated Playwright and the matching browser is not downloaded yet. Run `npx playwright install chromium` (if `npx` cannot find it: `node node_modules/playwright/cli.js install chromium`) and restart the server. |
+| A local schedule did not run while an audit was busy | Fixed: the local timer now tolerates being up to a minute late. Restart an older local server to pick up the change. |
 | Report email not received | Check Spam/Promotions. Vercel logs show `Email report sent successfully to …` when the SMTP server accepted it. |
 | "bot protection did not let the scanner through" | The site served only its challenge page. Retry; if it persists, ask the web team to allow the scanner. |
 | "The Events page did not show any event cards (tried twice)" or a "Scheduled Audit Not Completed" email | The page was slow or only partly loaded, usually a temporary website issue. Run a manual audit a few minutes later. Vercel logs show a `No event cards found: {...}` line with what the scanner saw. |
