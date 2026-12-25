@@ -4499,7 +4499,11 @@ function activateSchedule(settings) {
       );
     },
     {
-      timezone: settings.timezone
+      timezone: settings.timezone,
+      // A busy audit can freeze this process for a moment; allow the timer to
+      // be up to a minute late instead of skipping the run (default is 1 s).
+      // The scheduled-time claim still stops a run from happening twice.
+      missedExecutionTolerance: 60000
     }
   );
 
