@@ -117,6 +117,12 @@
               <svg class="eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 19c-6.5 0-10-7-10-7a18.5 18.5 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c6.5 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><path d="M1 1l22 22"/></svg>
             </button>
           </div>
+          <div id="codeRow" hidden>
+            <label class="field-label" for="authCode">Authenticator code</label>
+            <div class="password-wrap">
+              <input id="authCode" name="code" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="one-time-code" placeholder="6-digit code" />
+            </div>
+          </div>
           <p class="hint" id="loginHint" role="alert" aria-live="assertive"></p>
 
           <button class="submit" id="loginButton" type="submit">
@@ -151,6 +157,8 @@
       const button = document.getElementById("loginButton");
       const buttonText = document.getElementById("loginButtonText");
       const toggle = document.getElementById("togglePassword");
+      const codeRow = document.getElementById("codeRow");
+      const codeInput = document.getElementById("authCode");
       const userId = document.getElementById("userId");
       const avatar = document.getElementById("avatar");
 
@@ -225,9 +233,22 @@
           const response = await fetch("/api/login", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ password: input.value })
+            body: JSON.stringify({ password: input.value, code: codeInput.value })
           });
           const data = await response.json().catch(() => ({}));
+
+          if (data.needsCode) {
+            const firstAsk = codeRow.hidden;
+            codeRow.hidden = false;
+            codeInput.focus();
+            if (firstAsk) {
+              setHint(data.error || "Enter the code from your authenticator app.", "");
+              button.disabled = false;
+              button.classList.remove("is-loading");
+              buttonText.textContent = "Sign in";
+              return;
+            }
+          }
 
           if (!response.ok) {
             throw new Error(data.error || "Sign-in failed. Please try again.");

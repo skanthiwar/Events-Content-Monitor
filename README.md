@@ -319,6 +319,14 @@ shortcut that starts an audit.
 
 ---
 
+
+### Security protections
+
+- **Browser protections:** every page and API reply carries headers that block framing, content sniffing and referrer leaks, force HTTPS, and limit scripts, styles and images to the tool's own (set in `server.js` and `vercel.json`).
+- **Cross-site request check:** a browser request that changes something is refused (403) if it comes from another website. The scheduler and scripts send no origin and are unaffected.
+- **Login attempt limit:** 10 wrong passwords or codes in 15 minutes locks that address out for the rest of the window, for both the team and admin logins. On Vercel the count is saved in the database, so a new server instance does not reset it. Wrong attempts are written to the server log.
+- **Two-step sign-in (optional):** set `APP_TOTP_SECRET` and/or `ADMIN_TOTP_SECRET`. Run `node scripts/totp-secret.js`, add the key to the settings (`.env` and Vercel), then add it to an authenticator app ("Enter a setup key"). A code works once and a code from the neighbouring 30-second step is accepted for clock drift. Keep the key private.
+
 ## How it works
 
 ```
@@ -477,6 +485,8 @@ Set these in `.env` locally and in **Vercel → Settings → Environment Variabl
 | `SCAN_TIME_BUDGET_MS` | No | Time budget for one audit (default `230000` on Vercel) |
 | `APP_PASSWORD` | Recommended | Team password for signing in. Empty = sign-in turned off. Changing it signs everyone out. |
 | `ADMIN_PASSWORD` | No | Separate password for the admin dashboard (`/admin`), needed on top of the sign-in. Use a different one from `APP_PASSWORD`. Empty = admin dashboard turned off. |
+| `APP_TOTP_SECRET` | No | Turns on two-step sign-in for the team login: after the password, an authenticator-app code is asked for. Make a key with `node scripts/totp-secret.js`. Empty = password only. |
+| `ADMIN_TOTP_SECRET` | No | Same two-step code for the admin unlock. Empty = admin password only. |
 | `ADMIN_SESSION_HOURS` | No | How long the admin unlock lasts (default `12`) |
 | `ALLOWED_EMAIL_DOMAINS` | No | Comma-separated domains allowed to receive reports, e.g. `aristasystems.in,standardprocess.com`. Empty = any address. |
 | `APP_URL` | Recommended | App address used in email links. Set it to `https://ecm-audit-tool.vercel.app` (no slash at the end). If empty, Vercel's default production domain is used. |

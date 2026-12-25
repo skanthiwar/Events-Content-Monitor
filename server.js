@@ -55,6 +55,55 @@ app.use((req, res, next) => {
   next();
 });
 
+// Browser-side protections: no framing (clickjacking), no content sniffing,
+// no referrer leaks, HTTPS only, and a content policy that only allows this
+// site's own scripts, styles and images.
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'"
+].join("; ");
+
+app.use((req, res, next) => {
+  res.set({
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Content-Security-Policy": CONTENT_SECURITY_POLICY
+  });
+  if (isSecureRequest(req)) {
+    res.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  next();
+});
+
+// Cross-site request protection: a browser that sends an Origin header with a
+// changing request (POST/PUT/PATCH/DELETE) must be coming from this same site.
+// Requests without an Origin header (the scheduler, scripts) are unaffected.
+app.use((req, res, next) => {
+  if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return next();
+  const origin = String(req.headers.origin || "");
+  if (!origin || origin === "null") return next();
+  let originHost = "";
+  try {
+    originHost = new URL(origin).host;
+  } catch {
+    originHost = "";
+  }
+  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
+  if (originHost && originHost === host) return next();
+  return res.status(403).json({ error: "Request blocked: it did not come from this site." });
+});
+
 const jsonDefault = express.json({ limit: "1mb" });
 const jsonExport = express.json({ limit: "4mb" });
 app.use((req, res, next) => (req.path === "/api/export" ? jsonExport : jsonDefault)(req, res, next));
@@ -137,7 +186,120 @@ function getClientIp(req) {
     "unknown";
 }
 
-app.post("/api/login", (req, res) => {
+/*
+ * Wrong-password limiter. The count is kept in memory and, when a database is
+ * used (Vercel), also in monitor_state, so a guesser cannot get a fresh
+ * allowance just because a new serverless instance answers. If the database
+ * cannot be reached the in-memory count still applies.
+ */
+function throttleStateKey(key) {
+  return `login_fail_${crypto.createHash("sha256").update(String(key)).digest("hex").slice(0, 32)}`;
+}
+
+async function throttleLoad(key) {
+  const now = Date.now();
+  let attempts = loginAttempts.get(key);
+  if (pgPool) {
+    try {
+      const stored = await loadMonitorState(throttleStateKey(key));
+      if (stored && Number(stored.resetAt) > now && Number(stored.count) > (attempts?.count || 0)) {
+        attempts = { count: Number(stored.count), resetAt: Number(stored.resetAt) };
+      }
+    } catch (err) {
+      console.warn("Login limiter: database not reachable, using memory only:", err.message);
+    }
+  }
+  if (!attempts || attempts.resetAt < now) {
+    attempts = { count: 0, resetAt: now + LOGIN_WINDOW_MS };
+  }
+  loginAttempts.set(key, attempts);
+  return attempts;
+}
+
+async function throttleFail(key, attempts, what) {
+  attempts.count += 1;
+  loginAttempts.set(key, attempts);
+  console.warn(`Security: wrong ${what} password (attempt ${attempts.count} of ${LOGIN_MAX_ATTEMPTS}).`);
+  if (pgPool) {
+    try {
+      await saveMonitorState(throttleStateKey(key), { count: attempts.count, resetAt: attempts.resetAt });
+    } catch (err) {
+      console.warn("Login limiter: could not save the count:", err.message);
+    }
+  }
+}
+
+async function throttleClear(key) {
+  loginAttempts.delete(key);
+  if (pgPool) {
+    try {
+      await deleteMonitorState(throttleStateKey(key));
+    } catch {
+      // not important: the stored count expires on its own
+    }
+  }
+}
+
+/*
+ * Optional two-step sign-in (authenticator app code, RFC 6238).
+ * Switched on per login by setting a secret key:
+ *   APP_TOTP_SECRET   - team sign-in
+ *   ADMIN_TOTP_SECRET - admin sign-in
+ * Create a key with:  node scripts/totp-secret.js
+ * With no key set, sign-in works exactly as before.
+ */
+function cleanTotpSecret(value) {
+  return String(value || "").toUpperCase().replace(/[^A-Z2-7]/g, "");
+}
+
+const APP_TOTP_SECRET = cleanTotpSecret(process.env.APP_TOTP_SECRET);
+const ADMIN_TOTP_SECRET = cleanTotpSecret(process.env.ADMIN_TOTP_SECRET);
+const lastTotpStep = new Map();
+
+function base32Decode(text) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0;
+  let value = 0;
+  const bytes = [];
+  for (const char of text) {
+    value = (value << 5) | alphabet.indexOf(char);
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(bytes);
+}
+
+function totpCode(secretBytes, step) {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(step));
+  const hmac = crypto.createHmac("sha1", secretBytes).update(counter).digest();
+  const offset = hmac[hmac.length - 1] & 15;
+  const binary = hmac.readUInt32BE(offset) & 0x7fffffff;
+  return String(binary % 1000000).padStart(6, "0");
+}
+
+// True when the code is right for now (one step either side allowed for clock
+// drift). A code that was already used once is refused, so it cannot be replayed.
+function verifyTotp(secret, scope, rawCode) {
+  const code = String(rawCode || "").replace(/\s/g, "");
+  if (!/^\d{6}$/.test(code)) return false;
+  const secretBytes = base32Decode(secret);
+  const nowStep = Math.floor(Date.now() / 30000);
+  for (const step of [nowStep - 1, nowStep, nowStep + 1]) {
+    const expected = Buffer.from(totpCode(secretBytes, step));
+    if (crypto.timingSafeEqual(expected, Buffer.from(code))) {
+      if (step <= (lastTotpStep.get(scope) || 0)) return false;
+      lastTotpStep.set(scope, step);
+      return true;
+    }
+  }
+  return false;
+}
+
+app.post("/api/login", async (req, res) => {
   res.set("Cache-Control", "no-store");
   if (!AUTH_ENABLED) {
     return res.json({ success: true, authEnabled: false });
@@ -145,11 +307,7 @@ app.post("/api/login", (req, res) => {
 
   const ip = getClientIp(req);
   const now = Date.now();
-  let attempts = loginAttempts.get(ip);
-  if (!attempts || attempts.resetAt < now) {
-    attempts = { count: 0, resetAt: now + LOGIN_WINDOW_MS };
-    loginAttempts.set(ip, attempts);
-  }
+  const attempts = await throttleLoad(ip);
 
   if (attempts.count >= LOGIN_MAX_ATTEMPTS) {
     return res.status(429).json({
@@ -162,11 +320,21 @@ app.post("/api/login", (req, res) => {
   const expected = crypto.createHash("sha256").update(APP_PASSWORD).digest();
 
   if (!crypto.timingSafeEqual(given, expected)) {
-    attempts.count += 1;
+    await throttleFail(ip, attempts, "team");
     return res.status(401).json({ error: "Incorrect password. Please try again." });
   }
 
-  loginAttempts.delete(ip);
+  if (APP_TOTP_SECRET) {
+    if (!String(req.body?.code || "").trim()) {
+      return res.status(401).json({ error: "Enter the 6-digit code from your authenticator app.", needsCode: true });
+    }
+    if (!verifyTotp(APP_TOTP_SECRET, "team", req.body.code)) {
+      await throttleFail(ip, attempts, "team code");
+      return res.status(401).json({ error: "Incorrect or expired code. Try the next code.", needsCode: true });
+    }
+  }
+
+  await throttleClear(ip);
   setSessionCookie(req, res, signSession(now + SESSION_TTL_MS), SESSION_TTL_MS);
   return res.json({ success: true });
 });
@@ -5019,7 +5187,7 @@ app.get("/api/admin/session", (req, res) => {
   res.json({ enabled: ADMIN_ENABLED, unlocked: hasAdminSession(req) });
 });
 
-app.post("/api/admin/login", (req, res) => {
+app.post("/api/admin/login", async (req, res) => {
   res.set("Cache-Control", "no-store");
   if (!ADMIN_ENABLED) {
     return res.status(503).json({ error: "The admin dashboard is turned off. Set ADMIN_PASSWORD to turn it on." });
@@ -5027,11 +5195,7 @@ app.post("/api/admin/login", (req, res) => {
 
   const key = `admin:${getClientIp(req)}`;
   const now = Date.now();
-  let attempts = loginAttempts.get(key);
-  if (!attempts || attempts.resetAt < now) {
-    attempts = { count: 0, resetAt: now + LOGIN_WINDOW_MS };
-    loginAttempts.set(key, attempts);
-  }
+  const attempts = await throttleLoad(key);
   if (attempts.count >= LOGIN_MAX_ATTEMPTS) {
     return res.status(429).json({ error: "Too many attempts. Please wait 15 minutes and try again." });
   }
@@ -5039,11 +5203,21 @@ app.post("/api/admin/login", (req, res) => {
   const given = crypto.createHash("sha256").update(String(req.body?.password || "")).digest();
   const expected = crypto.createHash("sha256").update(ADMIN_PASSWORD).digest();
   if (!crypto.timingSafeEqual(given, expected)) {
-    attempts.count += 1;
+    await throttleFail(key, attempts, "admin");
     return res.status(403).json({ error: "Incorrect admin password." });
   }
 
-  loginAttempts.delete(key);
+  if (ADMIN_TOTP_SECRET) {
+    if (!String(req.body?.code || "").trim()) {
+      return res.status(403).json({ error: "Enter the 6-digit code from your authenticator app.", needsCode: true });
+    }
+    if (!verifyTotp(ADMIN_TOTP_SECRET, "admin", req.body.code)) {
+      await throttleFail(key, attempts, "admin code");
+      return res.status(403).json({ error: "Incorrect or expired code. Try the next code.", needsCode: true });
+    }
+  }
+
+  await throttleClear(key);
   setAdminCookie(req, res, signAdmin(now + ADMIN_TTL_MS), ADMIN_TTL_MS);
   return res.json({ success: true });
 });

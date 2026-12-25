@@ -169,10 +169,22 @@
       const { response, data } = await api("/api/admin/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: pwInput.value })
+        body: JSON.stringify({ password: pwInput.value, code: $("adminCode").value })
       });
+      if (data.needsCode) {
+        const codeRow = $("adminCodeRow");
+        const firstAsk = codeRow.hidden;
+        codeRow.hidden = false;
+        $("adminCode").focus();
+        if (firstAsk) {
+          setMessage(data.error || "Enter the code from your authenticator app.", "info");
+          return;
+        }
+      }
       if (!response.ok) throw new Error(data.error || "Could not unlock.");
       pwInput.value = "";
+      $("adminCode").value = "";
+      $("adminCodeRow").hidden = true;
       await loadStats();
     } catch (error) {
       fail(error.message);
